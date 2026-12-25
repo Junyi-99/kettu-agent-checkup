@@ -1,0 +1,94 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "agent-checkup",
+  "displayName": "Agent Checkup",
+  "version": "0.3.1",
+  "description": "Checks your Claude Code and Codex setup for problems. It looks for unexpected changes, dead config, things you never use and badly written instructions. The checkup runs locally. Only a deep review you start sends instruction files, and names and descriptions of skills, plugins and MCP servers, keys masked, to the model you choose; handing findings to an agent sends those.",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "title": {
+        "en": "Agent Checkup",
+        "zh-CN": "Agent 体检"
+      },
+      "description": {
+        "en": "Checks your Claude Code and Codex setup for problems. It looks for unexpected changes, dead config, things you never use and badly written instructions. The checkup runs locally. Only a deep review you start sends instruction files, and names and descriptions of skills, plugins and MCP servers, keys masked, to the model you choose; handing findings to an agent sends those.",
+        "zh-CN": "检查 Claude Code 和 Codex 的配置问题。逐个账号看：配置有没有意外改动、有没有失效、有没有装了不用的、指令写得好不好。体检只在本机用 sh、find、grep 做。只有你点「深度审查」时，才会把说明文件、Skill 内容，以及插件和 MCP 的名字与简介遮掉密钥后发给你选的模型；把问题交给 agent 时会发出那些问题。"
+      },
+      "script": "./sh.kettu/main.js",
+      "api": 1,
+      "permissions": [
+        "process.run",
+        "workspace.read",
+        "sessions.start",
+        "models.ask"
+      ],
+      "views": [
+        {
+          "id": "checkup",
+          "kind": "page",
+          "title": {
+            "en": "Agent Checkup",
+            "zh-CN": "Agent 体检"
+          },
+          "icon": "bug",
+          "pane": true
+        },
+        {
+          "id": "finding",
+          "kind": "page",
+          "title": {
+            "en": "Finding",
+            "zh-CN": "体检详情"
+          },
+          "icon": "info"
+        },
+        {
+          "id": "deep",
+          "kind": "page",
+          "title": {
+            "en": "Deep review",
+            "zh-CN": "深度审查"
+          },
+          "icon": "search"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "checkup-page",
+          "title": {
+            "en": "Agent Checkup",
+            "zh-CN": "Agent 体检"
+          },
+          "icon": "bug",
+          "view": "checkup"
+        }
+      ],
+      "actions": [
+        {
+          "id": "run",
+          "title": {
+            "en": "Run Agent Checkup",
+            "zh-CN": "给 Agent 做体检"
+          },
+          "icon": "bug"
+        }
+      ],
+      "settings": [
+        {
+          "key": "reviewModel",
+          "type": "model",
+          "title": {
+            "en": "Model for the deep review",
+            "zh-CN": "深度审查用的模型"
+          },
+          "description": {
+            "en": "Pick one of your model providers. Without a choice it is the light model Kettu uses for small tasks. A model of an agent cannot be used here.",
+            "zh-CN": "从模型服务商里选一个。不选就用 Kettu 处理小任务的轻量模型。这里用不了 agent 自带的模型。"
+          }
+        }
+      ]
+    }
+  }
+}

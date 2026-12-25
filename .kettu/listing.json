@@ -1,0 +1,15 @@
+{
+  "language": "en",
+  "name": "Agent Checkup",
+  "description": "Checks your Claude Code and Codex setup for problems.",
+  "locales": {
+    "en": {
+      "name": "Agent Checkup",
+      "description": "Checks your Claude Code and Codex setup for problems."
+    },
+    "zh-CN": {
+      "name": "Agent 体检",
+      "description": "检查 Claude Code 和 Codex 的配置问题"
+    }
+  }
+}

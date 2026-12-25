@@ -1,0 +1,14 @@
+{
+  "name": "kettu-agent-checkup",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "sh scripts/setup.sh",
+    "check": "tsc -p jsconfig.json",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.0"
+  },
+  "license": "MIT"
+}
