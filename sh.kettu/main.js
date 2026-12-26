@@ -161,25 +161,28 @@ keep="$PWD/usage-2/$id"
 mkdir -p "$keep" 2>/dev/null && [ -w "$keep" ] || keep=$tmp
 find "$keep" -type f -mtime "+$((days + 5))" -exec rm -f {} + 2>/dev/null
 export keep kind tmp home
-# Four readers at low priority. A log that grew while it was read is older in the cache than on disk, and read again.
+# Four readers at low priority. What is kept gets the time this began, so a log that grew since is read again.
+: > "$tmp/began"
 logs "$@" | tr '\\n' '\\0' | nice xargs -0 -n 8 -P 4 sh -c '
+t="$tmp/$$"
 for f in "$@"; do
   c="$keep\${f#"$home"}"
   if [ ! -f "$c" ] || [ "$f" -nt "$c" ]; then
-    t="$tmp/$$"
-    mkdir -p "\${c%/*}"
-    touch -r "$f" "$t.at"
+    [ -d "\${c%/*}" ] || mkdir -p "\${c%/*}"
     if [ "$kind" = claude ]; then
       grep -hE "\\"name\\":\\"(Skill|mcp__)|\\"subagent_type\\":|<command-name>" "$f" | grep -oE "\\"id\\":\\"toolu_[A-Za-z0-9_]+\\",\\"name\\":\\"(Skill\\",\\"input\\":[{]\\"skill\\":\\"[^\\"]+|mcp__[^\\"]+)|\\"subagent_type\\":\\"[^\\"]+|<command-name>/?[^<]+" > "$t"
-      grep -hE "\\"type\\":\\"hook_(non_blocking_error|cancelled)\\"" "$f" | grep -oE "\\"command\\":\\"([^\\"\\\\\\\\]|\\\\\\\\.)*\\"" | sort | uniq -c | while read -r n l; do printf "hook %s %s\\n" "$(printf %s "$l" | cksum | cut -d" " -f1)" "$n"; done >> "$t"
+      if grep -qE "\\"type\\":\\"hook_(non_blocking_error|cancelled)\\"" "$f"; then
+        grep -hE "\\"type\\":\\"hook_(non_blocking_error|cancelled)\\"" "$f" | grep -oE "\\"command\\":\\"([^\\"\\\\\\\\]|\\\\\\\\.)*\\"" | sort | uniq -c | while read -r n l; do printf "hook %s %s\\n" "$(printf %s "$l" | cksum | cut -d" " -f1)" "$n"; done >> "$t"
+      fi
     else
-      grep -hE "\\"type\\":\\"(function_call|custom_tool_call|McpToolCall)\\"|\\"text\\":\\"<skill>" "$f" | grep -oE "[A-Za-z0-9_.-]+[/\\\\]+SKILL[.]md|\\"text\\":\\"<skill>[\\\\]n<name>[^<]+|\\"server\\":\\"[^\\"]+|\\"name\\":\\"mcp__[^\\"]+" > "$t"
+      grep -hE "\\"type\\":\\"(function_call|custom_tool_call|McpToolCall)\\"|\\"text\\":\\"<skill>" "$f" | grep -oE "[A-Za-z0-9_.-]+[/\\\\\\\\]+SKILL[.]md|\\"text\\":\\"<skill>[\\\\\\\\]n<name>[^<]+|\\"server\\":\\"[^\\"]+|\\"name\\":\\"mcp__[^\\"]+" > "$t"
     fi
-    touch -r "$t.at" "$t"
-    mv -f "$t" "$c"
+    if [ -s "$t" ]; then mv -f "$t" "$c"; else : > "$c"; fi
+    printf "%s\\n" "$c" >> "$t.new"
   fi
   [ -s "$c" ] && printf "%s\\n" "$c" >> "$tmp/list.$$"
-done' sh 2>/dev/null
+done
+[ -f "$t.new" ] && tr "\\n" "\\0" < "$t.new" | xargs -0 touch -r "$tmp/began"' sh 2>/dev/null
 cat "$tmp"/list.* 2>/dev/null | tr '\\n' '\\0' | xargs -0 cat /dev/null | awk '/^hook / { h[$2] += $3; next } !/^"id"/ || !seen[$0]++ { print } END { for (k in h) printf "hook %s %d\\n", k, h[k] }' | sed -E 's/^"id":"[^"]*",//' | sort | uniq -c
 exit 0`
 
@@ -217,16 +220,14 @@ if [ "$kind" = claude ]; then
     sed -nE 's/.*"message":[{]"role":"user","content":([[][{]"type":"text","text":)?"(([^"\\\\]|\\\\.)*)".*"uuid":"([^"]+)".*"timestamp":"([^"]+)".*"entrypoint":"([^"]+)".*"sessionId":"([^"]+)".*/\\4\t\\7\t\\6\t\\5\t\\2/p' |
     awk -F'\t' -v n="$each" '!seen[$1]++ { print $2 "\t" $3 "\t" $4 "\t" substr($5, 1, n) }'
 else
-  newest "$@" | while IFS= read -r f; do
-    [ -s "$f" ] || continue
-    first=$(head -n 1 "$f")
-    case $first in *'"subagent"'*|*'"source":"exec"'*) continue ;; esac
-    app=\${first#*'"originator":"'}
-    [ "$app" = "$first" ] && app= || app=\${app%%'"'*}
-    grep -hF '"role":"user"' "$f" | awk 'length($0) < 200000' |
-      sed -nE 's/^[{]"timestamp":"([^"]+)".*"role":"user","content":[[][{]"type":"input_text","text":"(([^"\\\\]|\\\\.)*)".*/\\1\t\\2/p' |
-      awk -F'\t' -v s="\${f##*/}" -v a="$app" -v n="$each" '{ print s "\t" a "\t" $1 "\t" substr($2, 1, n) }' || break
-  done
+  # The first line of a log says which app it is of and whether an agent or a script began it.
+  newest "$@" | tr '\\n' '\\0' | nice xargs -0 grep -HE '"type":"session_meta"|"role":"user"' /dev/null |
+    awk '{ i = index($0, ".jsonl:"); f = substr($0, 1, i + 5); l = substr($0, i + 7) }
+      f != last { last = f; n = split(f, p, "/"); app = ""; skip = l ~ /"subagent"|"source":"exec"/
+        if (match(l, /"originator":"[^"]+"/)) app = substr(l, RSTART + 14, RLENGTH - 15) }
+      !skip && length(l) < 200000 && index(l, "\\"role\\":\\"user\\"") { print p[n] "\t" app "\t" l }' |
+    sed -nE 's/^([^\t]*\t[^\t]*\t)[{]"timestamp":"([^"]+)".*"role":"user","content":[[][{]"type":"input_text","text":"(([^"\\\\]|\\\\.)*)".*/\\1\\2\t\\3/p' |
+    awk -F'\t' -v n="$each" '{ print $1 "\t" $2 "\t" $3 "\t" substr($4, 1, n) }'
 fi | head -c "$room"
 exit 0`
 
