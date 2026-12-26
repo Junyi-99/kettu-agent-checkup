@@ -1,15 +1,15 @@
 {
   "language": "en",
   "name": "Agent Checkup",
-  "description": "Checks your Claude Code and Codex setup for problems.",
+  "description": "Save tokens and get more out of Claude Code and Codex.",
   "locales": {
     "en": {
       "name": "Agent Checkup",
-      "description": "Checks your Claude Code and Codex setup for problems."
+      "description": "Save tokens and get more out of Claude Code and Codex."
     },
     "zh-CN": {
       "name": "Agent 体检",
-      "description": "检查 Claude Code 和 Codex 的配置问题"
+      "description": "省 token、提效率：找出拖累 Claude Code 和 Codex 的配置"
     }
   }
 }

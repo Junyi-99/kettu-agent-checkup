@@ -13,8 +13,8 @@ function on(home, more = {}) {
   return loadPlugin(here, {
     locale: 'zh-CN',
     now: Date.now(),
-    processRun: ({ command, args }) => {
-      const r = spawnSync(command, args, { env: { PATH: process.env.PATH, HOME: home }, encoding: 'utf8', maxBuffer: 1e8 })
+    processRun: ({ command, args, input = '', env = {} }) => {
+      const r = spawnSync(command, args, { cwd: home, input, env: { PATH: `${home}/bin:/usr/bin:/bin`, HOME: home, ...env }, encoding: 'utf8', maxBuffer: 1e8 })
       return { exitCode: r.status, stdout: r.stdout, stderr: r.stderr }
     },
     ...more,
@@ -139,106 +139,221 @@ test('judges skills and memory files as the guides do', () => {
 
 test('masks what looks like a key', () => {
   const { redact } = loadPlugin(here).exports
-  for (const text of ['API_KEY=abcd1234', '"token": "abcd1234"', '--password abcd1234', 'Bearer abcd1234', 'use sk-abcd1234efgh', 'https://me:abcd1234@host', '密码是abcd1234', '-----BEGIN RSA PRIVATE KEY-----\nabcd1234']) {
+  for (const text of ['API_KEY=abcd1234', '"token": "abcd1234"', '--password abcd1234', 'Bearer abcd1234', '--api-key abcd1234', 'use sk-abcd1234efgh', 'https://me:abcd1234@host', '密码是abcd1234', '-----BEGIN RSA PRIVATE KEY-----\nabcd1234']) {
     assert.doesNotMatch(redact(text), /abcd1234/, text)
   }
-  assert.equal(redact('Use tabs. Ask before you push.'), 'Use tabs. Ask before you push.')
+  for (const text of ['Use tabs. Ask before you push.', '[--output-key PATH] [--x]', 'secrets: [{name: key}]', 'token: $API_TOKEN']) assert.equal(redact(text), text)
 })
 
+const plain = (x) => JSON.parse(JSON.stringify(x))
+
 test('keeps of an answer only what the files bear out', () => {
-  const { readReview, readOverlap } = loadPlugin(here).exports
-  const docs = [{ path: '~/a.md', home: '~', text: '- write clean code\n- write clean code\n- use tabs\n' }]
+  const { readReview, readOverlap, readHabits } = loadPlugin(here).exports
+  const docs = [{ path: '~/a.md', real: '/h/a.md', home: '~', copies: ['~/b.md'], text: '- write clean code\n- write clean code\n- use tabs\n' }]
   const f = (more) => ({ path: '~/a.md', kind: 'suggestion', title: 'T' + JSON.stringify(more), why: 'w', evidence: [], old: '', new: '', ...more })
   const out = readReview({ findings: [
     f({ old: '- use tabs', new: '- indent with tabs' }),
-    f({ old: '- write clean code', evidence: ['- write clean code', 'made up'] }),
+    f({ path: '/h/a.md', old: '- write clean code', evidence: ['- write clean code', 'made up'] }),
     f({ path: '/etc/hosts', evidence: ['- use tabs'] }),
     f({ evidence: ['made up'] }),
     'nonsense',
-  ] }, docs, 'm')
+  ] }, docs, 'audit')
   assert.equal(out.length, 2)
-  assert.deepEqual([out[0].line, out[0].edit.new], [3, '- indent with tabs'])
-  assert.deepEqual([out[1].edit, [...out[1].quote]], [undefined, ['- write clean code']])
+  assert.deepEqual([out[0].line, out[0].edit.new, plain(out[0].copies)], [3, '- indent with tabs', ['~/b.md']])
+  assert.deepEqual([out[1].edit, plain(out[1].quote)], [undefined, ['- write clean code']])
   const units = [{ id: 'a', home: '1' }, { id: 'b', home: '1' }, { id: 'c', home: '2' }]
-  const groups = (...ids) => JSON.parse(JSON.stringify(readOverlap({ groups: ids.map((x) => ({ ids: x, why: 'w' })) }, units))).map((g) => g.ids)
+  const groups = (...ids) => plain(readOverlap({ groups: ids.map((x) => ({ ids: x, why: 'w' })) }, units)).map((g) => g.ids)
   assert.deepEqual(groups(['a', 'b', 'x']), [['a', 'b']])
   assert.deepEqual(groups(['a', 'c'], ['a'], ['a', 'a']), [], 'two accounts, or one thing')
   assert.deepEqual(groups(['a', 'b'], ['b', 'a']), [['a', 'b']])
   assert.deepEqual(readOverlap(null, units).length, 0)
+  const habit = (quote) => ({ title: 'T', why: 'w', quote, better: 'b' })
+  assert.deepEqual(plain(readHabits({ habits: [habit('fix the'), habit('never said')] }, ['please fix the build'], 'codex')).map((h) => [h.quote, h.home]), [[['fix the'], 'OpenAI Codex']])
 })
 
+test('puts two reports together where they say the same of the same line', () => {
+  const { merge } = loadPlugin(here).exports
+  const f = (by, title, more = {}) => ({ id: by + title, section: 'writing', kind: 'suggestion', home: '~', path: '~/a.md', title: { zh: title, en: title }, detail: { zh: title, en: title }, quote: ['- never write comments'], by: [by], ...more })
+  const list = plain(merge([], [
+    [f('codex', '注释要求互相矛盾，无法同时满足'), f('codex', '语气太强，换成平实说法')],
+    [f('audit', '两条注释要求矛盾，不能同时满足', { kind: 'problem' }), f('audit', '注释要求互相矛盾，无法同时满足', { path: '~/other.md' })],
+  ]))
+  assert.deepEqual(list.map((x) => [x.kind, x.path, x.by, x.more?.length]), [
+    ['problem', '~/a.md', ['codex', 'audit'], 1],
+    ['suggestion', '~/a.md', ['codex'], undefined],
+    ['suggestion', '~/other.md', ['audit'], undefined],
+  ])
+})
+
+test('knows the user’s own prompts from those of agents, and their habits', () => {
+  const { readPrompts, habits, sample } = loadPlugin(here).exports
+  const line = (session, app, text) => [session, app, '2026-12-01T00:00:00Z', JSON.stringify(text).slice(1, -1)].join('\t')
+  const read = (lines) => plain(readPrompts(lines, (app) => app !== 'kettu'))
+  assert.deepEqual(read([
+    line('a', 'cli', '<command-name>/clear</command-name>'),
+    line('a', 'cli', 'Fix the login\n<system-reminder>secret notes</system-reminder>'),
+    line('b', 'kettu', 'Written by an agent'),
+    line('c', 'cli', 'x'.repeat(3)) + '记'.slice(0, 1) + '\\u8b',
+  ]).map((p) => p.text), ['Fix the login', 'xxx记'])
+  const rule = '- 每次改完都要把结果截图发给我看看再继续'
+  const said = read([
+    ...['a', 'b', 'c'].map((s) => line(s, 'cli', `任务 ${s}\n${rule}`)),
+    ...['d', 'e', 'f', 'g', 'h'].map((s, i) => line(s, 'cli', `修一下登录${'啊'.repeat(i)}`)),
+    ...['不对', '还是不行', '又错了'].map((x) => line('h', 'cli', x)),
+    line('i', 'cli', 'think step by step 1'), line('j', 'cli', '仔细想想 2'), line('k', 'cli', 'be thorough 3'),
+  ])
+  assert.deepEqual(rules(habits(said, 'claude')), ['corrections', 'effort-words', 'said-again', 'thin'])
+  assert.deepEqual(plain(habits(said.slice(0, 2), 'codex')), [])
+  assert.deepEqual(plain(sample(read([line('a', 'cli', `Deploy it with API_KEY=abcd1234 and ${'more '.repeat(20)}`), line('b', 'cli', 'ok')]))).map((x) => /•••/.test(x) && !/abcd/.test(x)), [true])
+})
+
+/** A home whose claude and codex are small programs that note what they get and answer from a file. */
 function reviewed(more = {}) {
   const it = makeHome()
-  it.put('.claude/CLAUDE.md', '- Always run all tests\n- Run only related tests\n- API_KEY=abcd1234\n')
+  it.put('.claude/CLAUDE.md', '- Always run all tests\n- Run only related tests\n')
+  it.put('.claude/rules/keys.md', '- API_KEY=abcd1234\n')
   it.put('.claude/projects/p/memory/MEMORY.md', '- private note\n')
+  it.put('.codex/config.toml', '')
+  it.put('.agents/skills/both/SKILL.md', '---\nname: both\ndescription: Use when asked\n---\nDo it twice.\n')
+  fs.mkdirSync(path.join(it.home, '.claude/skills'), { recursive: true })
+  fs.symlinkSync(path.join(it.home, '.agents/skills/both'), path.join(it.home, '.claude/skills/both'))
   it.put('.claude.json', { mcpServers: { idle: { command: 'npx' }, busy: { command: 'npx' }, spare: { command: 'npx' } } })
   const call = (id) => `{"id":"toolu_${id}","name":"mcp__busy__do","input":{}}\n`
   it.put('.claude/projects/p/a.jsonl', call('1') + call('2'))
   it.put('.claude/projects/p/b.jsonl', call('1') + call('3') + call('4').replace('busy', 'spare'))
-  for (let i = 0; i < 20; i++) it.put(`.claude/projects/p/s${i}.jsonl`, '{}\n')
-  const plugin = on(it.home, {
-    modelsAsk: ({ prompt }) => {
-      if (prompt.includes('<files>')) {
-        return JSON.stringify({ findings: [{ path: '~/.claude/CLAUDE.md', kind: 'problem', title: '测试要求矛盾', why: '二选一', evidence: ['- Run only related tests'], old: '- Always run all tests', new: '' }] })
-      }
-      const data = JSON.parse(prompt.match(/<data>\n(.*)\n<\/data>/s)[1])
-return JSON.stringify({ groups: [{ ids: data.map((d) => d.id), why: '都能做同一件事。' }] })
-    },
-    ...more,
-  })
-  const view = async (view) => JSON.stringify(await plugin.hook('view.data', { view, params: {}, locale: 'zh-CN' }))
-  const send = async () => {
-    await plugin.hook('view.action', { view: 'deep', action: 'review', params: {}, locale: 'zh-CN' })
-    for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 2))
+  const ask = (n, app, text) => JSON.stringify({ type: 'user', message: { role: 'user', content: text }, uuid: `u${n}`, timestamp: '2026-12-01T00:00:00Z', entrypoint: app, sessionId: `s${n}` })
+  for (let i = 0; i < 20; i++) it.put(`.claude/projects/p/s${i}.jsonl`, i < 5 ? `${ask(i, 'cli', `Make the page number ${i} of the shop load faster than it does`)}\n` : i < 10 ? `${ask(i, 'kettu', `Agent wrote this long task number ${i} for another agent`)}\n` : '{}\n')
+  for (const cli of ['claude', 'codex']) {
+    // Which call it is shows in the arguments; the answer is a file of that name.
+    fs.chmodSync(it.put(`bin/${cli}`, `#!/bin/sh
+who=${cli}
+case "$*" in *prompt-audit*) who=audit ;; esac
+{ printf '%s\\n' "$@"; echo "HOME_OF $CLAUDE_CONFIG_DIR$CODEX_HOME"; cat; } >> "$HOME/asked.$who"
+cat "$HOME/answer.$who"
+[ ! -f "$HOME/fail.$who" ]
+`), 0o755)
   }
-  return { ...it, plugin, view, send }
+  const issue = (title, extra = {}) => ({ path: '~/.claude/CLAUDE.md', kind: 'problem', title, why: '二选一', evidence: ['- Run only related tests'], old: '- Always run all tests', new: '', ...extra })
+  const claude = (json) => JSON.stringify({ type: 'result', is_error: false, structured_output: json, total_cost_usd: 0.01, usage: { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 3 }, modelUsage: { 'claude-x': { outputTokens: 3 } } })
+  it.put('answer.claude', claude({ findings: [issue('两条测试要求互相矛盾')], groups: [], habits: [{ title: '没说怎么算完成', why: 'w', quote: 'load faster', better: '<...>' }] }))
+  it.put('answer.audit', claude({ findings: [issue('测试要求互相矛盾', { path: `${it.home}/.claude/CLAUDE.md` })] }))
+  it.put('answer.codex', `${JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ findings: [], groups: [], habits: [] }) } })}\n${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 9, cached_input_tokens: 0, output_tokens: 1 } })}\n`)
+  const plugin = on(it.home, more)
+  const view = async (view, params = {}) => JSON.stringify(await plugin.hook('view.data', { view, params, locale: 'zh-CN' }))
+  const send = async (values, params = {}) => {
+    const r = await plugin.hook('view.action', { view: 'deep', action: 'review', params, values, locale: 'zh-CN' })
+    for (let i = 0; i < 50; i++) await new Promise((ok) => setTimeout(ok, 2))
+    return r
+  }
+  const asked = (who) => (fs.existsSync(path.join(it.home, `asked.${who}`)) ? fs.readFileSync(path.join(it.home, `asked.${who}`), 'utf8') : '')
+  return { ...it, plugin, view, send, asked }
 }
 
-test('asks a model only after the user saw what is sent, and shows its opinion until the file changes', async () => {
-  const { put, plugin, view, send } = reviewed()
+test('spends tokens only after the user saw what is sent, and each on what it is good for', async () => {
+  const { home, plugin, view, send, asked } = reviewed()
   await plugin.exports.checkup()
-  assert.deepEqual([...plugin.storage.get('report').units].map((u) => [u.name, u.calls]), [['idle', 0], ['busy', 3], ['spare', 1]], 'a copied call counts once')
-  await view('checkup')
+  assert.deepEqual(plain(plugin.storage.get('report').units).filter((u) => u.kind === 'mcp').map((u) => [u.name, u.calls]), [['idle', 0], ['busy', 3], ['spare', 1]], 'a copied call counts once')
+  assert.match((await send()).error, /清单过期/)
   const page = await view('deep')
-  assert.match(page, /CLAUDE\.md/)
-  assert.equal(plugin.questions.length, 0)
+  assert.match(page, /Claude 审查：2 个文件、5 条提示词、2 个工具的简介/)
+  assert.match(page, /Codex 审查：1 个文件/)
+  assert.equal(asked('claude') + asked('codex') + asked('audit'), '')
   await send()
-  assert.equal(plugin.questions.length, 2)
-  assert.doesNotMatch(JSON.stringify(plugin.questions), /abcd1234|private note/)
+  assert.doesNotMatch(asked('claude') + asked('codex') + asked('audit'), /abcd1234|private note|Agent wrote this|idle/)
+  assert.match(asked('codex'), /Do it twice/)
+  assert.doesNotMatch(asked('claude'), /Do it twice/, 'one maker reads what both use')
+  assert.match(asked('audit'), new RegExp(`/doctor prompt-audit ${home}/.claude/CLAUDE.md ${home}/.agents/skills/both/SKILL.md\n`), 'without the file that holds a key')
+  assert.match(asked('audit'), /haiku/)
   const after = await view('checkup')
-  assert.match(after, /测试要求矛盾/)
-  assert.match(after, /「busy」和「spare」功能重复/)
-  const overlap = plugin.questions.find((q) => q.prompt.includes('<data>')).prompt
-  assert.doesNotMatch(overlap, /idle|"calls"/, 'what a rule settled, and figures, are not asked')
-  const row = JSON.parse(after).blocks.flatMap((b) => b.blocks ?? []).flatMap((b) => b.rows ?? []).find((r) => /功能重复/.test(r.title))
-  const detail = JSON.stringify(await plugin.hook('view.data', { view: 'finding', params: { id: row.id }, locale: 'zh-CN' }))
-  assert.match(detail, /建议留「busy」/, 'the figures decide which to keep')
+  assert.match(after, /多份提到/)
+  assert.match(after, /没说怎么算完成/)
+  const reports = await view('reports')
+  assert.match(reports, /claude-x/)
+  const id = JSON.parse(reports).blocks[1].tabs[0].blocks[1].rows[0].id
+  assert.match(await view('finding', { id }), /官方 prompt-audit 的原话/)
+})
+
+test('sends nothing twice, and drops an opinion when its file changes', async () => {
+  const { put, plugin, view, send, asked } = reviewed()
+  await plugin.exports.checkup()
+  await view('deep')
+  await send()
+  assert.match(await view('deep'), /没有新内容，不用再花 token/)
+  assert.match(await view('deep', { all: '1' }), /2 个文件、5 条提示词/)
+  assert.match(await view('deep', { level: 'full' }), /仔细模式/)
+  put('.agents/skills/both/SKILL.md', '---\nname: both\ndescription: Use when asked\n---\nDo it once.\n')
+  const page = await view('deep')
+  assert.doesNotMatch(page, /Claude 审查：/, 'only who reads the changed file is asked')
+  assert.match(page, /Codex 审查：1 个文件/)
+  const before = asked('claude')
+  await send({ parts: ['codex'] })
+  assert.equal(asked('claude'), before)
+  assert.equal(asked('audit').match(/^\/doctor/gm).length, 1, 'what was not chosen does not run')
   put('.claude/CLAUDE.md', '- Run only related tests\n')
   await plugin.exports.checkup()
-  assert.doesNotMatch(await view('checkup'), /测试要求矛盾/)
+  assert.doesNotMatch(await view('checkup'), /矛盾/)
 })
 
-test('sends a review to the chosen model, and refuses to send what was not shown', async () => {
-  const { plugin, view, send } = reviewed({ settings: { reviewModel: { provider: 'p', model: 'big' } } })
+test('thoroughly, both makers read what both use, on the account chosen', async () => {
+  const { home, put, plugin, view, send, asked } = reviewed()
+  put('.kettu/agents/claude-code~work/settings.json', {})
   await plugin.exports.checkup()
-  const early = await plugin.hook('view.action', { view: 'deep', action: 'review', params: {}, locale: 'en' })
-  assert.match(early.error, /out of date/)
-  assert.match(await view('deep'), /big \(p\)/)
-  await send()
-  assert.deepEqual(plugin.questions.map((q) => [q.provider, q.model]), [['p', 'big'], ['p', 'big']])
+  assert.match(await view('deep', { level: 'full' }), /claude-code · work/)
+  await send({ parts: ['claude', 'codex'], claude: `${home}/.kettu/agents/claude-code~work` }, { level: 'full' })
+  assert.match(asked('claude'), /Do it twice/)
+  assert.match(asked('codex'), /Do it twice/)
+  assert.match(asked('claude'), /HOME_OF .*claude-code~work/)
+  assert.equal(asked('audit'), '')
 })
 
-test('keeps the half of a review that worked and says what failed', async () => {
-  const { plugin, view, send } = reviewed({ modelsAsk: ({ prompt }) => {
-    if (prompt.includes('<files>')) throw new Error('no allowance left')
-    return JSON.stringify({ groups: [{ ids: JSON.parse(prompt.match(/<data>\n(.*)\n<\/data>/s)[1]).map((d) => d.id), why: '好' }] })
-  } })
+test('keeps the reports that worked and says what failed', async () => {
+  const { put, plugin, view, send } = reviewed()
+  put('answer.audit', JSON.stringify({ type: 'result', is_error: true, result: 'usage limit reached' }))
+  put('fail.audit', '')
   await plugin.exports.checkup()
   await view('deep')
   await send()
   const page = await view('checkup')
-  assert.match(page, /no allowance left/)
-  assert.match(page, /功能重复/)
+  assert.match(page, /官方 prompt-audit：usage limit reached/)
+  assert.match(page, /测试要求互相矛盾/)
+  assert.match(await view('deep'), /官方 prompt-audit：2 个文件/, 'and offers it again')
+})
+
+test('counts skills in the shared folder, and finds copies and references that are gone', async () => {
+  const { home, put, old } = makeHome()
+  put('.codex/config.toml', '')
+  const skill = (name, body = 'x') => `---\nname: ${name}\ndescription: Use when asked\n---\n${body}\n`
+  put('.agents/skills/used/SKILL.md', skill('used', 'See [guide](docs/guide.md), [web](https://a.b/c.md) and [there](here.md).'))
+  put('.agents/skills/used/here.md', '')
+  put('.agents/skills/dusty/SKILL.md', skill('dusty'))
+  put('.codex/skills/used/SKILL.md', skill('used', 'older'))
+  for (const p of ['.agents/skills/used', '.agents/skills/dusty', '.codex/skills/used']) old(p)
+  put('.claude/CLAUDE.md', '@gone.md\n- Run `~/bin/check.sh` first, never /path/to/x.md\n')
+  for (let i = 0; i < 25; i++) put(`.codex/sessions/2026/12/01/r${i}.jsonl`, i ? '{}\n' : '{"payload":{"type":"function_call","arguments":"cat ~/.agents/skills/used/SKILL.md"}}\n')
+  const plugin = on(home)
+  await plugin.exports.checkup()
+  assert.deepEqual(titles(plugin).sort(), [
+    'CLAUDE.md 提到的文件不在了', 'CLAUDE.md 提到的文件不在了', 'Skill「used」提到的文件不在了',
+    'Skill「dusty」最近 30 天没用过', 'Skill「used」Codex 会读到两份',
+  ].sort())
+})
+
+test('keeps what a log held, and reads a log again once it grew', async () => {
+  const { home, put } = makeHome()
+  put('.claude.json', { mcpServers: { busy: { command: 'npx' } } })
+  const call = (id) => `{"id":"toolu_${id}","name":"mcp__busy__do","input":{}}\n`
+  const log = put('.claude/projects/p/a.jsonl', call(1))
+  fs.utimesSync(log, new Date(Date.now() - 9000), new Date(Date.now() - 9000))
+  const plugin = on(home)
+  const calls = async () => (await plugin.exports.checkup(), plugin.storage.get('report').units[0].calls)
+  assert.equal(await calls(), 1)
+  const [kept] = fs.readdirSync(path.join(home, 'usage-1'))
+  fs.appendFileSync(path.join(home, 'usage-1', kept), call(7).slice(0, 38) + '\n')
+  fs.utimesSync(path.join(home, 'usage-1', kept), new Date(), new Date())
+  assert.equal(await calls(), 2, 'from what was kept')
+  fs.appendFileSync(log, call(2) + call(3))
+  fs.utimesSync(log, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
+  assert.equal(await calls(), 3)
 })
 
 test('reports failing hooks that still run, copies and costly things', async () => {
