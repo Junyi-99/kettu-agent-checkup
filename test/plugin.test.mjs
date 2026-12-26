@@ -8,21 +8,45 @@ import { loadPlugin } from '@kettuai/plugin-api/testing'
 
 const here = path.resolve(import.meta.dirname, '..')
 
+const windows = process.platform === 'win32'
+/** With AS_ON_WINDOWS=1 the scripts reach a Bash as they do on Windows, on any system. */
+const asWindows = windows || !!process.env.AS_ON_WINDOWS
+/** A path as Git Bash writes it. */
+const posix = (p) => (windows ? p.replace(/^([A-Z]):/i, (_, d) => `/${d.toLowerCase()}`).replaceAll('\\', '/') : p)
+
+/** Stands in for the program of Git Bash that turns paths around; here they are the same both ways. */
+const tools = !windows && asWindows ? fs.mkdtempSync(path.join(os.tmpdir(), 'checkup-tools-')) : ''
+if (tools) fs.writeFileSync(path.join(tools, 'cygpath'), '#!/bin/sh\nprintf "%s\\n" "$2"\n', { mode: 0o755 })
+
+/** What Kettu does with a program: looks for it, runs it, or says there is none. */
+function run(home, { command, args = [], shell, input = '', env = {} }) {
+  const options = { cwd: home, input, encoding: 'utf8', maxBuffer: 1e8 }
+  if (!windows) {
+    if (asWindows && command === '/bin/sh') throw new Error('There is no program /bin/sh: name one that a terminal finds, or give its path.')
+    if (asWindows && shell) return { exitCode: 0, stdout: 'Windows_NT\r\n%CLAUDE_CODE_GIT_BASH_PATH%\r\nC:\\Program Files\r\nC:\\Local\r\nC:/Git/mingw64/libexec/git-core\r\n' }
+    if (command === 'C:/Git/bin/bash.exe') command = '/bin/bash'
+    options.env = { PATH: `${home}/bin:/usr/bin:/bin${tools && `:${tools}`}`, HOME: home, ...env }
+  } else {
+    options.env = { ...process.env, PATH: `${home}\\bin;${process.env.PATH}`, USERPROFILE: home, ...env }
+    if (shell) [command, args, options.windowsVerbatimArguments] = ['cmd.exe', ['/d', '/s', '/c', `"${command}"`], true]
+  }
+  const r = spawnSync(command, args, options)
+  if (r.error) throw new Error(`There is no program ${command}`)
+  return { exitCode: r.status, stdout: r.stdout, stderr: r.stderr }
+}
+
 /** The plugin on a home folder of its own, with its shell scripts really run. */
 function on(home, more = {}) {
   return loadPlugin(here, {
     locale: 'zh-CN',
     now: Date.now(),
-    processRun: ({ command, args, input = '', env = {} }) => {
-      const r = spawnSync(command, args, { cwd: home, input, env: { PATH: `${home}/bin:/usr/bin:/bin`, HOME: home, ...env }, encoding: 'utf8', maxBuffer: 1e8 })
-      return { exitCode: r.status, stdout: r.stdout, stderr: r.stderr }
-    },
+    processRun: (o) => run(home, o),
     ...more,
   })
 }
 
 function makeHome() {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'checkup-')))
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'checkup-')))
   const put = (p, text) => {
     const at = path.join(home, p)
     fs.mkdirSync(path.dirname(at), { recursive: true })
@@ -41,7 +65,7 @@ test('finds dead config, unused things and bad writing, and stores no secret', a
   put('.claude/settings.json', {
     env: { TOKEN: 'sekret-1' },
     hooks: { Stop: [{ hooks: [
-      { type: 'command', command: '/gone/hook.sh --token sekret-2' },
+      { type: 'command', command: '/usr/gone/hook.sh --token sekret-2' },
       { type: 'command', command: '"$HOME/ok dir/run.sh" > /tmp/nothing.log' },
     ] }] },
     enabledPlugins: { 'ghost@market': true, 'off@market': false },
@@ -53,10 +77,10 @@ test('finds dead config, unused things and bad writing, and stores no secret', a
   put('.claude/skills/fresh/SKILL.md', '---\nname: fresh\ndescription: Does things when asked\n---\nx\n')
   old('.claude/skills/used')
   old('.claude/skills/dusty')
-  fs.symlinkSync('/gone/skill', path.join(home, '.claude/skills/broken'))
+  fs.symlinkSync('/usr/gone/skill', path.join(home, '.claude/skills/broken'))
   for (let i = 0; i < 25; i++) put(`.claude/projects/p/${i}.jsonl`, i ? '{}\n' :
     '{"id":"toolu_1","name":"Skill","input":{"skill":"used"}}\n{"id":"toolu_2","name":"mcp__busy__do","input":{}}\n{"tools":[{"name":"mcp__idle__do"}]}\n')
-  put('.kettu/agents/codex~work/config.toml', '[mcp_servers.dead]\ncommand = "/gone/bin/server"\n[mcp_servers.off]\ncommand = "/gone/too"\nenabled = false\n')
+  put('.kettu/agents/codex~work/config.toml', '[mcp_servers.dead]\ncommand = "/usr/gone/bin/server"\n[mcp_servers.off]\ncommand = "/usr/gone/too"\nenabled = false\n')
 
   const plugin = on(home)
   await plugin.exports.checkup()
@@ -251,6 +275,7 @@ cat "$HOME/answer.$who"
 
 test('spends tokens only after the user saw what is sent, and each on what it is good for', async () => {
   const { home, plugin, view, send, asked } = reviewed()
+  const told = home.replaceAll('\\', '/')
   await plugin.exports.checkup()
   assert.deepEqual(plain(plugin.storage.get('report').units).filter((u) => u.kind === 'mcp').map((u) => [u.name, u.calls]), [['idle', 0], ['busy', 3], ['spare', 1]], 'a copied call counts once')
   assert.match((await send()).error, /清单过期/)
@@ -262,7 +287,7 @@ test('spends tokens only after the user saw what is sent, and each on what it is
   assert.doesNotMatch(asked('claude') + asked('codex') + asked('audit'), /abcd1234|private note|Agent wrote this|idle/)
   assert.match(asked('codex'), /Do it twice/)
   assert.doesNotMatch(asked('claude'), /Do it twice/, 'one maker reads what both use')
-  assert.match(asked('audit'), new RegExp(`/doctor prompt-audit ${home}/.claude/CLAUDE.md ${home}/.agents/skills/both/SKILL.md\n`), 'without the file that holds a key')
+  assert.match(asked('audit'), new RegExp(`/doctor prompt-audit ${told}/.claude/CLAUDE.md ${told}/.agents/skills/both/SKILL.md\n`), 'without the file that holds a key')
   assert.match(asked('audit'), /haiku/)
   const after = await view('checkup')
   assert.match(after, /多份提到/)
@@ -299,7 +324,7 @@ test('thoroughly, both makers read what both use, on the account chosen', async 
   put('.kettu/agents/claude-code~work/settings.json', {})
   await plugin.exports.checkup()
   assert.match(await view('deep', { level: 'full' }), /claude-code · work/)
-  await send({ parts: ['claude', 'codex'], claude: `${home}/.kettu/agents/claude-code~work` }, { level: 'full' })
+  await send({ parts: ['claude', 'codex'], claude: `${posix(home)}/.kettu/agents/claude-code~work` }, { level: 'full' })
   assert.match(asked('claude'), /Do it twice/)
   assert.match(asked('codex'), /Do it twice/)
   assert.match(asked('claude'), /HOME_OF .*claude-code~work/)
@@ -326,10 +351,12 @@ test('counts skills in the shared folder, and finds copies and references that a
   put('.agents/skills/used/SKILL.md', skill('used', 'See [guide](docs/guide.md), [web](https://a.b/c.md) and [there](here.md).'))
   put('.agents/skills/used/here.md', '')
   put('.agents/skills/dusty/SKILL.md', skill('dusty'))
+  put('.agents/skills/named/SKILL.md', skill('named'))
+  old('.agents/skills/named')
   put('.codex/skills/used/SKILL.md', skill('used', 'older'))
   for (const p of ['.agents/skills/used', '.agents/skills/dusty', '.codex/skills/used']) old(p)
   put('.claude/CLAUDE.md', '@gone.md\n- Run `~/bin/check.sh` first, never /path/to/x.md\n')
-  for (let i = 0; i < 25; i++) put(`.codex/sessions/2026/12/01/r${i}.jsonl`, i ? '{}\n' : '{"payload":{"type":"function_call","arguments":"cat ~/.agents/skills/used/SKILL.md"}}\n')
+  for (let i = 0; i < 25; i++) put(`.codex/sessions/2026/12/01/r${i}.jsonl`, i > 1 ? '{}\n' : i ? `${JSON.stringify({ timestamp: '2026-12-01T00:00:00Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<skill>\n<name>named</name>\n<path>/x/named/SKILL.md</path>\nx\n</skill>' }] } })}\n` : '{"payload":{"type":"function_call","arguments":"cat ~/.agents/skills/used/SKILL.md"}}\n')
   const plugin = on(home)
   await plugin.exports.checkup()
   assert.deepEqual(titles(plugin).sort(), [
@@ -347,9 +374,10 @@ test('keeps what a log held, and reads a log again once it grew', async () => {
   const plugin = on(home)
   const calls = async () => (await plugin.exports.checkup(), plugin.storage.get('report').units[0].calls)
   assert.equal(await calls(), 1)
-  const [kept] = fs.readdirSync(path.join(home, 'usage-1'))
-  fs.appendFileSync(path.join(home, 'usage-1', kept), call(7).slice(0, 38) + '\n')
-  fs.utimesSync(path.join(home, 'usage-1', kept), new Date(), new Date())
+  const [account] = fs.readdirSync(path.join(home, 'usage-2'))
+  const kept = path.join(home, 'usage-2', account, 'projects/p/a.jsonl')
+  fs.appendFileSync(kept, call(7).slice(0, 38) + '\n')
+  fs.utimesSync(kept, new Date(), new Date())
   assert.equal(await calls(), 2, 'from what was kept')
   fs.appendFileSync(log, call(2) + call(3))
   fs.utimesSync(log, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
@@ -378,4 +406,37 @@ test('reports failing hooks that still run, copies and costly things', async () 
     '「hook.py」的 Stop hook 最近失败了 6 次',
     '「p@m」的 PreToolUse hook 最近失败了 5 次',
   ].sort())
+})
+
+test('without Git for Windows, says what to install', async () => {
+  let git = false
+  const { home } = makeHome()
+  const plugin = loadPlugin(here, { now: Date.now(), processRun: (o) => {
+    if (o.shell) return { exitCode: 1, stdout: 'Windows_NT\r\n%CLAUDE_CODE_GIT_BASH_PATH%\r\nC:\\Program Files\r\nC:\\Local\r\n' }
+    if (o.command === 'C:\\Program Files\\Git\\bin\\bash.exe' && git) return run(home, windows ? o : { ...o, command: '/bin/bash' })
+    throw new Error(`There is no program ${o.command}`)
+  } })
+  const page = async (locale) => JSON.stringify(await plugin.hook('view.data', { view: 'checkup', params: {}, locale }))
+  await plugin.exports.checkup()
+  assert.match(await page('zh-CN'), /git-scm\.com.*再试一次/)
+  assert.match(await page('en'), /Install it from/)
+  git = true
+  await plugin.exports.checkup()
+  assert.doesNotMatch(await page('zh-CN'), /git-scm/, 'and looks again')
+})
+
+test('understands paths of Windows', () => {
+  const { words, needs, posix, refs } = loadPlugin(here).exports
+  const root = '/c/Users/me'
+  const of = (line) => plain(needs(words(line), root))
+  assert.equal(posix('C:\\Users\\me\\a b.md'), '/c/Users/me/a b.md')
+  assert.equal(posix('d:/x/y'), '/d/x/y')
+  assert.equal(posix('/home/me/a\\ b'), '/home/me/a\\ b')
+  assert.deepEqual(of('"C:\\Program Files\\nodejs\\node.exe" C:\\Users\\me\\hook.js --re "\\d+"'), ['/c/Program Files/nodejs/node.exe', '/c/Users/me/hook.js'])
+  assert.deepEqual(of('node "%USERPROFILE%\\.claude\\hook.js"'), ['/c/Users/me/.claude/hook.js'])
+  assert.deepEqual(of('powershell -File $env:USERPROFILE\\x.ps1'), ['/c/Users/me/x.ps1'])
+  assert.deepEqual(of('node %APPDATA%\\x.js'), [])
+  assert.deepEqual(of('cmd /c npx'), [])
+  assert.deepEqual(of('/opt/my\\ tool/run.sh'), ['/opt/my tool/run.sh'])
+  assert.deepEqual(plain(refs(`${root}/a.md`, 'Run `D:\\tools\\go.py` or https://a.b/c.md', root)).map((r) => r.path), ['/d/tools/go.py'])
 })

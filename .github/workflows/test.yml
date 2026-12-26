@@ -1,0 +1,32 @@
+name: Test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install && npm run setup
+      - run: npm run check
+      - run: node --test
+      # The real programs, without an account: they must take the arguments and only miss a sign-in.
+      - run: npm install -g @anthropic-ai/claude-code @openai/codex
+      - run: node scripts/programs.mjs
+        # Not from Git Bash, which would hand down its own surroundings.
+        shell: ${{ matrix.os == 'windows-latest' && 'pwsh' || 'bash' }}

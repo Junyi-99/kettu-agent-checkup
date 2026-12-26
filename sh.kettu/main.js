@@ -73,13 +73,12 @@ function tokens(/** @type {string} */ s) {
 
 // One line per thing found, its parts separated by tabs.
 const DISCOVER = `
-file() { [ -f "$1" ] && printf 'F\\t%s\\t%s\\t%s\\n' "$H" "$1" "$(wc -c < "$1" | tr -d ' ')"; }
+file() { [ -f "$1" ] && printf 'F\\t%s\\t%s\\n' "$H" "$1"; }
 skills() {
   for d in "$1"/*; do
     if [ -L "$d" ] && [ ! -e "$d" ]; then printf 'X\\t%s\\t%s\\n' "$H" "$d"; continue; fi
     [ -f "$d/SKILL.md" ] || continue
-    young=0; [ -n "$(find "$d" -prune -mtime -14 2>/dev/null)" ] && young=1
-    printf 'S\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$H" "$d" "$(wc -c < "$d/SKILL.md" | tr -d ' ')" "$young" "$(cd -P "$d" && pwd -P)"
+    cd -P "$d" && printf 'S\\t%s\\t%s\\t%s\\n' "$H" "$d" "$PWD"
   done
 }
 printf 'R\\t%s\\n' "$HOME"
@@ -102,12 +101,20 @@ H="$HOME/.agents"
 [ -d "$H/skills" ] && printf 'H\\t%s\\tshared\\n' "$H" && skills "$H/skills"
 exit 0`
 
+// One program for many files: on Windows, starting one takes long.
+const SIZES = `
+wc -c "$@" 2>/dev/null
+exit 0`
+const YOUNG = `
+find "$@" -prune -mtime -14 2>/dev/null
+exit 0`
+
 // Arguments: a separator, then path, offset and length of each part to print.
 const READ = `
 sep=$1; shift
 while [ $# -ge 3 ]; do
   printf '\\n%s\\n' "$sep"
-  tail -c +$(($2 + 1)) "$1" 2>/dev/null | head -c "$3"
+  if [ "$2" = 0 ]; then head -c "$3" "$1" 2>/dev/null; else tail -c +$(($2 + 1)) "$1" 2>/dev/null | head -c "$3"; fi
   shift 3
 done`
 
@@ -115,8 +122,11 @@ done`
 const MISSING = `
 for p in "$@"; do
   { [ -e "$p" ] || [ -L "$p" ]; } && [ -e "$p" ] && continue
+  # On Windows a program may be named without its ending, and a drive that is not there may only be unplugged.
+  [ -n "$WIN" ] && { [ -e "$p.cmd" ] || [ -e "$p.bat" ] || [ -e "$p.ps1" ]; } && continue
   d=$(dirname "$p")
   while [ ! -e "$d" ] && [ "$d" != / ]; do d=$(dirname "$d"); done
+  [ -n "$WIN" ] && [ "$d" = / ] && continue
   [ -d "$d" ] && [ -x "$d" ] && printf '%s\\n' "$p"
 done
 exit 0`
@@ -131,36 +141,39 @@ for p in "$@"; do
   printf '%s\\t%s\\t%s\\n' "$g" "$q" "$p"
 done`
 
-// Arguments: kind of agent, its folder, days. Prints the number of sessions, then each skill,
+// Arguments: kind of agent, its folder, days, a short name for the folder. Prints the number of sessions, then each skill,
 // subagent and MCP tool that was called and how often. Resumed sessions copy old lines, so a call
-// with an id counts once; a name without one is only a listing of what there is. Only names leave grep, never what was said.
+// with an id counts once. A skill the user names in Codex with $ comes as a message, and no call reads
+// its file. A name without an id is only a listing of what there is. Only names leave grep, never what was said.
 //
 // Logs run to gigabytes and hardly any change between two checkups, so what each one holds is kept in the
 // plugin's own folder with the time of its log: names, ids of calls, and a checksum of each hook that failed.
 const USAGE = `
 LC_ALL=C; export LC_ALL
-kind=$1; home=$2; days=$3
+kind=$1; home=$2; days=$3; id=$4
 if [ "$kind" = claude ]; then set -- "$home/projects"; else set -- "$home/sessions" "$home/archived_sessions"; fi
 logs() { find -L "$@" -name '*.jsonl' -mtime "-$days" 2>/dev/null; }
 printf 'N\\t%s\\n' "$(logs "$@" | grep -vc /subagents/)"
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-keep="$PWD/usage-1"
+rm -rf "$PWD/usage-1"
+keep="$PWD/usage-2/$id"
 mkdir -p "$keep" 2>/dev/null && [ -w "$keep" ] || keep=$tmp
 find "$keep" -type f -mtime "+$((days + 5))" -exec rm -f {} + 2>/dev/null
-export keep kind tmp
+export keep kind tmp home
 # Four readers at low priority. A log that grew while it was read is older in the cache than on disk, and read again.
 logs "$@" | tr '\\n' '\\0' | nice xargs -0 -n 8 -P 4 sh -c '
 for f in "$@"; do
-  c="$keep/$(printf %s "$f" | cksum | tr " " -)"
+  c="$keep\${f#"$home"}"
   if [ ! -f "$c" ] || [ "$f" -nt "$c" ]; then
     t="$tmp/$$"
+    mkdir -p "\${c%/*}"
     touch -r "$f" "$t.at"
     if [ "$kind" = claude ]; then
       grep -hE "\\"name\\":\\"(Skill|mcp__)|\\"subagent_type\\":|<command-name>" "$f" | grep -oE "\\"id\\":\\"toolu_[A-Za-z0-9_]+\\",\\"name\\":\\"(Skill\\",\\"input\\":[{]\\"skill\\":\\"[^\\"]+|mcp__[^\\"]+)|\\"subagent_type\\":\\"[^\\"]+|<command-name>/?[^<]+" > "$t"
       grep -hE "\\"type\\":\\"hook_(non_blocking_error|cancelled)\\"" "$f" | grep -oE "\\"command\\":\\"([^\\"\\\\\\\\]|\\\\\\\\.)*\\"" | sort | uniq -c | while read -r n l; do printf "hook %s %s\\n" "$(printf %s "$l" | cksum | cut -d" " -f1)" "$n"; done >> "$t"
     else
-      grep -hE "\\"type\\":\\"(function_call|custom_tool_call|McpToolCall)\\"" "$f" | grep -oE "[A-Za-z0-9_.-]+/SKILL[.]md|\\"server\\":\\"[^\\"]+|\\"name\\":\\"mcp__[^\\"]+" > "$t"
+      grep -hE "\\"type\\":\\"(function_call|custom_tool_call|McpToolCall)\\"|\\"text\\":\\"<skill>" "$f" | grep -oE "[A-Za-z0-9_.-]+[/\\\\]+SKILL[.]md|\\"text\\":\\"<skill>[\\\\]n<name>[^<]+|\\"server\\":\\"[^\\"]+|\\"name\\":\\"mcp__[^\\"]+" > "$t"
     fi
     touch -r "$t.at" "$t"
     mv -f "$t" "$c"
@@ -206,22 +219,67 @@ if [ "$kind" = claude ]; then
 else
   newest "$@" | while IFS= read -r f; do
     [ -s "$f" ] || continue
-    head -n 1 "$f" | grep -qE '"subagent"|"source":"exec"' && continue
-    app=$(head -n 1 "$f" | sed -nE 's/.*"originator":"([^"]+)".*/\\1/p')
+    first=$(head -n 1 "$f")
+    case $first in *'"subagent"'*|*'"source":"exec"'*) continue ;; esac
+    app=\${first#*'"originator":"'}
+    [ "$app" = "$first" ] && app= || app=\${app%%'"'*}
     grep -hF '"role":"user"' "$f" | awk 'length($0) < 200000' |
       sed -nE 's/^[{]"timestamp":"([^"]+)".*"role":"user","content":[[][{]"type":"input_text","text":"(([^"\\\\]|\\\\.)*)".*/\\1\t\\2/p' |
-      awk -F'\t' -v s="$(basename "$f")" -v a="$app" -v n="$each" '{ print s "\t" a "\t" $1 "\t" substr($2, 1, n) }'
+      awk -F'\t' -v s="\${f##*/}" -v a="$app" -v n="$each" '{ print s "\t" a "\t" $1 "\t" substr($2, 1, n) }' || break
   done
 fi | head -c "$room"
 exit 0`
 
+/** The Bash of Git for Windows; empty elsewhere, where there is /bin/sh. @type {string | undefined} */
+let gitBash
+
+// Comes before each script on Windows. Nothing may rewrite what looks like a path in the arguments of
+// claude and codex, and what the agents call home is the folder of the profile.
+const ON_WINDOWS = `
+WIN=1 MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+PATH="/usr/bin:$PATH"
+[ -z "$USERPROFILE" ] || HOME=$(cygpath -u "$USERPROFILE")
+export WIN MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL PATH HOME`
+
+/** Which shell there is. Windows has none of its own that knows these scripts, but Git brings one. */
+async function findShell() {
+  try {
+    await kettu.call('process.run', { command: '/bin/sh', args: ['-c', ':'] })
+    return ''
+  } catch (error) {
+    const r = await kettu.call('process.run', { shell: true, timeoutMs: 20000,
+      command: 'echo %OS%& echo %CLAUDE_CODE_GIT_BASH_PATH%& echo %ProgramFiles%& echo %LOCALAPPDATA%& git --exec-path 2>nul' }).catch(() => null)
+    const [system, own, programs, local, git = ''] = (r?.stdout ?? '').split('\n').map((l) => l.trim())
+    if (system !== 'Windows_NT') throw error
+    const root = git.replace(/\\/g, '/').match(/^(.+)\/[^/]+\/libexec\/git-core$/)?.[1]
+    // Never the bash on the PATH: that one may be of WSL, which has a home of its own.
+    for (const at of [own, root && `${root}/bin/bash.exe`, `${programs}\\Git\\bin\\bash.exe`, `${local}\\Programs\\Git\\bin\\bash.exe`]) {
+      if (!at || at.includes('%')) continue
+      const works = await kettu.call('process.run', { command: at, args: ['--noprofile', '--norc', '-c', 'exit 0'], timeoutMs: 20000 }).catch(() => null)
+      if (works?.exitCode === 0) return at
+    }
+    throw Object.assign(new Error('Git for Windows was not found'), { text: t(
+      '在 Windows 上，体检要用 Git for Windows 自带的 Git Bash 来读配置和会话记录，这台电脑上没有找到。从 https://git-scm.com/downloads/win 安装（选项都用默认的），再点「再试一次」。装在别处的话，把环境变量 CLAUDE_CODE_GIT_BASH_PATH 设为 bash.exe 的路径，然后重启 Kettu。',
+      'On Windows the checkup reads config and logs with Git Bash, which comes with Git for Windows and was not found here. Install it from https://git-scm.com/downloads/win with the default options, then try again. If it is somewhere else, set the environment variable CLAUDE_CODE_GIT_BASH_PATH to the path of bash.exe and restart Kettu.') })
+  }
+}
+
+/** @type {(script: string, args: string[], options: { timeoutMs: number, input?: string, env?: Record<string, string> }) => Promise<{ stdout: string, stderr: string, exitCode: number | null, timedOut: boolean, stdoutCut?: any }>} */
+async function runScript(script, args, options) {
+  gitBash ??= await findShell()
+  if (!gitBash) return kettu.call('process.run', { command: '/bin/sh', args: ['-c', script, 'sh', ...args], ...options })
+  // Git Bash reads a command line in its own way, and Windows allows only a short one, so the script
+  // comes as input. Bash reads it up to the closing brace and leaves the rest to the script.
+  const quoted = args.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ')
+  return kettu.call('process.run', { ...options, command: gitBash, args: ['--noprofile', '--norc', '-s'],
+    input: `{\nset -- ${quoted}\n${ON_WINDOWS}\n${script}\nexit\n}\n${options.input ?? ''}`,
+    // Starting a program takes many times as long there.
+    timeoutMs: Math.min(600000, options.timeoutMs * 5) })
+}
+
 /** @type {(script: string, args?: string[], timeoutMs?: number) => Promise<string>} */
 async function sh(script, args = [], timeoutMs = 60000) {
-  const r = await kettu.call('process.run', {
-    command: '/bin/sh',
-    args: ['-c', script, 'sh', ...args],
-    timeoutMs,
-  })
+  const r = await runScript(script, args, { timeoutMs })
   if (r.timedOut) throw new Error('A check took too long and was stopped.')
   if (r.exitCode !== 0) throw new Error(r.stderr.trim().slice(0, 300) || `sh ended with ${r.exitCode}`)
   if (r.stdoutCut) throw new Error('A check printed more than Kettu passes on.')
@@ -255,6 +313,8 @@ async function readAll(/** @type {{ path: string, size: number }[]} */ files) {
     const parts = text.split(`\n${sep}\n`).slice(1)
     batch.forEach(([path], i) => (out[path] += parts[i] ?? ''))
   }
+  // Editors on Windows add a mark at the start and end lines their own way.
+  if (gitBash) for (const path in out) out[path] = out[path].replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
   return out
 }
 
@@ -280,8 +340,14 @@ const base = (path) => path.slice(path.lastIndexOf('/') + 1)
 /** @type {(path: string) => string} */
 const dirOf = (path) => path.slice(0, path.lastIndexOf('/'))
 
+/** A Windows path as Git Bash writes it, in which all paths are kept here. Others stay as they are. */
+const posix = (/** @type {string} */ path) =>
+  path.replace(/^([A-Za-z]):[\\/]/, (_, drive) => `/${drive.toLowerCase()}/`).replace(/^\/[a-z]\/.*\\.*$/, (p) => p.replace(/\\+/g, '/'))
+
 /** The words of a shell command, quotes taken off. Operators end a word. */
 function words(/** @type {string} */ line) {
+  // In a Windows path a backslash parts folders and hides nothing.
+  if (/(^|[\s"'=(])([A-Za-z]:|%\w+%|\$env:\w+|~)\\/.test(line)) line = line.replace(/\\+(?=[\w.@%-])/g, '/')
   const out = []
   let word = ''
   let open = false
@@ -320,10 +386,10 @@ function needs(/** @type {string[]} */ parts, /** @type {string} */ root) {
   let first = true
   for (const part of parts) {
     if (first && /^[A-Za-z_]\w*=/.test(part)) continue
-    const path = part.replace(/^(~|\$HOME|\$\{HOME\})(?=\/)/, root)
+    const path = posix(part.replace(/^(~|\$HOME|\$\{HOME\}|%USERPROFILE%|\$env:USERPROFILE)(?=[\\/])/i, root))
     const program =
-      path.includes('.app/') || path.includes('/bin/') || /\.(m?js|cjs|ts|py|sh|rb|pl)$/.test(path)
-    if (path.startsWith('/') && !/^\/(Volumes|dev)\//.test(path) && !/[$*{}`\n]/.test(path)) {
+      path.includes('.app/') || path.includes('/bin/') || /\.(m?js|cjs|ts|py|sh|rb|pl|exe|cmd|bat|ps1)$/i.test(path)
+    if (path.startsWith('/') && !/^\/(Volumes|dev)\//.test(path) && !/[$*{}`\n]|%\w+%/.test(path)) {
       if (first || (program && !/\s/.test(path)) || (program && path.length < 200)) out.push(path)
     }
     first = false
@@ -646,6 +712,7 @@ function refs(path, text, root) {
     if (path.endsWith('CLAUDE.md')) for (const m of l.replace(/`[^`]*`/g, '').matchAll(/(?:^|\s)@([~\w./-]+)/g)) add(m[1], true)
     for (const m of l.replace(/`[^`]*`/g, '').matchAll(/\]\(([^)\s#]+)(?:#[^)]*)?\)/g)) if (!/^[a-z]+:/i.test(m[1])) add(m[1], true)
     for (const m of l.matchAll(/(?:^|[\s`"'(])((?:~|\/Users|\/home)\/[\w./@+-]+)/g)) add(m[1].replace(/[.,]+$/, ''), false)
+    for (const m of l.matchAll(/(?:^|[\s`"'(])([A-Za-z]:[\\/][\w.\\/@+-]+)/g)) add(posix(m[1].replace(/[.,]+$/, '')), false)
   })
   return out
 }
@@ -709,13 +776,22 @@ async function discover() {
   /** @type {{ home: string, path: string }[]} */
   const broken = []
   for (const line of (await sh(DISCOVER)).split('\n')) {
-    const [type, a, b, c, d, e] = line.split('\t')
+    const [type, a, b, c] = line.split('\t')
     if (type === 'R') root = a
     else if (type === 'H') homes.push({ path: a, kind: b })
-    else if (type === 'F') files.push({ home: a, path: b, size: Number(c) })
-    else if (type === 'S') skills.push({ home: a, path: b, size: Number(c), young: d === '1', real: e })
+    else if (type === 'F') files.push({ home: a, path: b, size: 0 })
+    else if (type === 'S') skills.push({ home: a, path: b, size: 0, young: false, real: c })
     else if (type === 'X') broken.push({ home: a, path: b })
   }
+  /** @type {Map<string, number>} */
+  const sizes = new Map()
+  for (const line of await each(SIZES, [...files.map((f) => f.path), ...skills.map((x) => `${x.path}/SKILL.md`)])) {
+    const m = line.match(/^\s*(\d+) (.*)$/)
+    if (m) sizes.set(m[2], Number(m[1]))
+  }
+  const young = new Set(await each(YOUNG, skills.map((x) => x.path)))
+  for (const f of files) f.size = sizes.get(f.path) ?? 0
+  for (const x of skills) Object.assign(x, { size: sizes.get(`${x.path}/SKILL.md`) ?? 0, young: young.has(x.path) })
   return { root, homes, files, skills, broken }
 }
 
@@ -850,7 +926,7 @@ async function examine(/** @type {(step: Text) => void} */ step) {
 
       const enabled = { ...obj(settings.data.enabledPlugins), ...obj(local.data.enabledPlugins) }
       const have = obj(installed.data.plugins)
-      const statusLine = String(obj(settings.data.statusLine).command ?? '')
+      const statusLine = String(obj(settings.data.statusLine).command ?? '').replace(/\\/g, '/')
       /** @type {Record<string, string[]>} */
       const same = {}
       for (const [id, on] of Object.entries(enabled)) {
@@ -858,18 +934,19 @@ async function examine(/** @type {(step: Text) => void} */ step) {
         const name = id.split('@')[0]
         items[`${h.path}|plugin|${id}`] = { label: t('插件', 'Plugin').en + ` ${id}`, mark: 'on' }
         const entry = obj(arr(have[id]).slice(-1)[0])
-        if (!entry.installPath) {
+        const at = posix(String(entry.installPath ?? ''))
+        if (!at) {
           add({ section: 'dead', kind: 'problem', home, path: settings.path,
             title: t(`插件「${id}」开着，但没有安装`, `Plugin “${id}” is on but not installed`),
             detail: t('enabledPlugins 里留着它，实际不会载入。装回来，或者删掉这一行。', 'enabledPlugins still names it, but nothing loads. Install it again or remove the line.') }, id)
           continue
         }
         ;(same[name] ??= []).push(id)
-        commands.push({ home, path: installed.path, needs: [entry.installPath], key: `plugin|${id}`,
+        commands.push({ home, path: installed.path, needs: [at], key: `plugin|${id}`,
           title: t(`插件「${id}」的文件夹不在了`, `The folder of plugin “${id}” is gone`) })
-        roots.push({ home: h.path, id, root: entry.installPath })
+        roots.push({ home: h.path, id, root: at })
         const age = Date.now() - Date.parse(entry.installedAt ?? '')
-        if (age > 14 * DAY && !statusLine.includes(`/${name}`)) used.push({ home: h.path, kind: 'plugin', name: id, about: undefined, path: entry.installPath, root: entry.installPath })
+        if (age > 14 * DAY && !statusLine.includes(`/${name}`)) used.push({ home: h.path, kind: 'plugin', name: id, about: undefined, path: at, root: at })
       }
       for (const [name, ids] of Object.entries(same)) {
         if (ids.length < 2) continue
@@ -1009,7 +1086,7 @@ async function examine(/** @type {(step: Text) => void} */ step) {
         for (const [c, n] of callsOf[other.path] ?? []) calls.set(c, (calls.get(c) ?? 0) + n)
       }
     } else {
-      lines = (await sh(USAGE, [h.kind, h.path, String(DAYS)], 300000)).split('\n').filter(Boolean)
+      lines = (await sh(USAGE, [h.kind, h.path, String(DAYS), hash(h.path)], 300000)).split('\n').filter(Boolean)
       count = Number(lines[0]?.split('\t')[1]) || 0
       sessions += count
     }
@@ -1026,7 +1103,7 @@ async function examine(/** @type {(step: Text) => void} */ step) {
         failures.set(failed[1], Number(failed[2]))
         continue
       }
-      const skill = l.match(/"skill":"(.+)$/) ?? l.match(/^<command-name>\/?(.+)$/) ?? l.match(/^([^"]+)\/SKILL\.md$/)
+      const skill = l.match(/"skill":"(.+)$/) ?? l.match(/^"text":"<skill>\\n<name>(.+)$/) ?? l.match(/^<command-name>\/?(.+)$/) ?? l.match(/^([^\\/]+)[\\/]+SKILL\.md$/)
       const server = l.match(/"name":"mcp__(.+)$/)
       const agent = l.match(/"subagent_type":"(.+)$/)
       const key = skill ? `skill:${skill[1]}` : server ? `mcp:${server[1].split('__')[0]}` : agent ? `skill:${agent[1]}`
@@ -1070,8 +1147,8 @@ async function examine(/** @type {(step: Text) => void} */ step) {
       add({ section: 'unused', kind: 'suggestion', home: nameOf(h.path), path: u.path, unit,
         title: t(`${what.zh}「${u.name}」最近 ${DAYS} 天没用过`, `${what.en} “${u.name}” was not used in ${DAYS} days`),
         detail: t(
-          `${h.kind === 'shared' ? '所有 Codex 账号' : '这个账号'}最近有 ${count} 次会话，一次都没调用它。${days ? `上次用是 ${days} 天前。` : ''}${u.cost ? `它每次会话占约 ${u.cost} token。` : ''}不需要就卸掉。`,
-          `${h.kind === 'shared' ? 'All Codex accounts' : 'This account'} had ${count} sessions and none called it. ${days ? `Last used ${days} days ago. ` : ''}${u.cost ? `It takes about ${u.cost} tokens of every session. ` : ''}Remove it if you do not need it.`) }, `${u.kind}|${u.name}`)
+          `${h.kind === 'shared' ? '所有 Codex 账号' : '这个账号'}最近有 ${count} 次会话，一次都没调用它。${days ? `上次用是 ${days} 天前。` : ''}${u.cost ? `它每次会话占约 ${u.cost} token。` : ''}${u.kind === 'skill' ? '排障、安全检查这类本来就难得用到的可以留着，其他' : ''}不需要就卸掉。`,
+          `${h.kind === 'shared' ? 'All Codex accounts' : 'This account'} had ${count} sessions and none called it. ${days ? `Last used ${days} days ago. ` : ''}${u.cost ? `It takes about ${u.cost} tokens of every session. ` : ''}${u.kind === 'skill' ? 'One for rare cases, such as debugging or safety checks, may be worth keeping. ' : ''}Remove it if you do not need it.`) }, `${u.kind}|${u.name}`)
     }
   }
 
@@ -1484,7 +1561,9 @@ async function plan(locale, level, all) {
     parts.push({ id, ...part, left, prompt, tokens: tokens(prompt) + OVERHEAD[id] })
   }
   if (to.audit.docs.length && both.claude.length) {
-    const prompt = `/doctor prompt-audit ${to.audit.docs.map((d) => (/\s/.test(d.real) ? `"${d.real}"` : d.real)).join(' ')}`
+    // Claude Code itself is a Windows program there.
+    const named = to.audit.docs.map((d) => (gitBash ? d.real.replace(/^\/([a-z])\//, (_, drive) => `${drive.toUpperCase()}:/`) : d.real))
+    const prompt = `/doctor prompt-audit ${named.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ')}`
     parts.push({ id: 'audit', docs: to.audit.docs, left: to.audit.left, units: [], asked: [], prompt, tokens: OVERHEAD.audit + to.audit.docs.reduce((n, d) => n + tokens(d.text), 0) })
   }
 
@@ -1496,15 +1575,17 @@ const overlapKey = (/** @type {Unit[]} */ units) => (units.length ? hash(units.m
 // Runs an agent's program once, in an empty folder, on the chosen account.
 const RUN = `
 PATH="$PATH:$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin"; export PATH
+[ -z "$WIN" ] || PATH="$PATH:$(cygpath -u "$APPDATA")/npm"
 cli=$1; home=$2; shift 2
 command -v "$cli" >/dev/null || { echo "$cli was not found" >&2; exit 127; }
 unset CLAUDECODE CLAUDE_CONFIG_DIR CODEX_HOME
 case $home in
   "$HOME/.claude"|"$HOME/.codex") ;;
-  *) if [ "$cli" = claude ]; then CLAUDE_CONFIG_DIR=$home; export CLAUDE_CONFIG_DIR; else CODEX_HOME=$home; export CODEX_HOME; fi ;;
+  *) [ -z "$WIN" ] || home=$(cygpath -w "$home")
+     if [ "$cli" = claude ]; then CLAUDE_CONFIG_DIR=$home; export CLAUDE_CONFIG_DIR; else CODEX_HOME=$home; export CODEX_HOME; fi ;;
 esac
 d=$(mktemp -d) || exit 1
-trap 'rm -rf "$d"' EXIT
+trap 'cd /; rm -rf "$d"' EXIT
 cd "$d" || exit 1
 printf '%s' "$CHECKUP_SCHEMA" > schema.json
 "$cli" "$@"`
@@ -1586,7 +1667,7 @@ function readReview(answer, docs, by) {
   const out = []
   for (const raw of arr(obj(answer).findings).slice(0, 12)) {
     const o = obj(raw)
-    const path = String(o.path ?? '')
+    const path = posix(String(o.path ?? '').replace(/^~\\.*/, (p) => p.replace(/\\+/g, '/')))
     const doc = docs.find((d) => d.path === path || d.real === path || (path.startsWith('/') && path.endsWith(d.path.replace(/^~/, ''))))
     if (!doc || typeof o.title !== 'string' || !o.title.trim()) continue
     const quote = arr(o.evidence).filter((q) => typeof q === 'string').flatMap((q) => (docs.some((d) => d.text.includes(q)) ? [q] : q.split('\n')))
@@ -1755,7 +1836,7 @@ async function review(it, chosen, accounts, locale) {
         const kind = id === 'codex' ? 'codex' : 'claude'
         const account = it.accounts[kind].find((a) => a.path === accounts[kind]) ?? it.accounts[kind][0]
         const c = command(part, account, it.level, language)
-        const r = await kettu.call('process.run', { command: '/bin/sh', args: ['-c', RUN, 'sh', c.cli, account.path, ...c.args], input: c.input, env: { ...c.env, CHECKUP_SCHEMA: c.schema }, timeoutMs: 600000 })
+        const r = await runScript(RUN, [c.cli, account.path, ...c.args], { input: c.input, env: { ...c.env, CHECKUP_SCHEMA: c.schema }, timeoutMs: 600000 })
         const { json, by, cost } = readAnswer(id, r)
         const before = obj(reviews[id])
         const sent = new Set(part.docs.flatMap((d) => [d.path, ...d.copies]))
@@ -1854,7 +1935,7 @@ async function deepPage(params, locale) {
 
 /** @type {{ step: Text } | null} */
 let running = null
-/** @type {string | null} */
+/** @type {string | Text | null} */
 let failed = null
 
 async function checkup() {
@@ -1875,8 +1956,8 @@ async function checkup() {
     else if (added.length) await kettu.call('storage.set', 'known', { ...known, ...Object.fromEntries(added) })
     await kettu.call('storage.set', 'report', { ...result, version: VERSION, made: Date.now() })
   } catch (error) {
-    failed = error instanceof Error ? error.message : String(error)
-    console.error('checkup failed:', failed)
+    failed = /** @type {any} */ (error)?.text ?? (error instanceof Error ? error.message : String(error))
+    console.error('checkup failed:', error instanceof Error ? error.message : String(error))
   }
   running = null
   await kettu.call('views.refresh')
@@ -1982,7 +2063,7 @@ async function mainPage(_params, locale) {
   /** @type {import('@kettuai/plugin-api').PageBlock[]} */
   const blocks = []
   if (failed) {
-    blocks.push({ type: 'notice', tone: 'danger', title: s('这次体检没做完', 'The checkup did not finish'), text: failed.slice(0, 900),
+    blocks.push({ type: 'notice', tone: 'danger', title: s('这次体检没做完', 'The checkup did not finish'), text: (typeof failed === 'string' ? failed : say(failed, locale)).slice(0, 900),
       actions: [{ id: 'run', label: s('再试一次', 'Try again'), icon: 'reload' }] })
   }
   if (!state) {
@@ -2127,4 +2208,4 @@ kettu.on('action.run', () => {
   return { open: { view: 'checkup' } }
 })
 
-Object.assign(exports, { cksum, words, needs, readToml, frontmatter, lint, refs, changes, redact, readPrompts, habits, sample, reviewPrompt, readAnswer, readReview, readHabits, readOverlap, comparable, repeats, merge, alike })
+Object.assign(exports, { cksum, posix, words, needs, readToml, frontmatter, lint, refs, changes, redact, readPrompts, habits, sample, reviewPrompt, readAnswer, readReview, readHabits, readOverlap, comparable, repeats, merge, alike })

@@ -54,16 +54,20 @@ Agent 体检把这些逐条找出来，告诉你在哪个文件、为什么、�
 
 ## 权限
 
-- **运行程序：** 用系统的 `sh`、`find`、`grep` 读配置和会话记录；深度体检时运行 `claude` 和 `codex`
+- **运行程序：** 用系统的 `sh`、`find`、`grep`（Windows 上用 Git Bash）读配置和会话记录；深度体检时运行 `claude` 和 `codex`
 - **查看 Kettu 里有什么：** 看账号是否需要重新登录
 - **查看会话：** 分清哪些会话是你开的，看不到对话内容
 - **开会话、发消息：** 把问题交给 agent
 
 ## 限制
 
-- 只支持 macOS 和 Linux。
+- Windows 上需要先装 [Git for Windows](https://git-scm.com/downloads/win)，插件用它自带的 Git Bash 读配置和会话记录。不查 WSL 里的配置。
 - 不查项目目录里的配置，也不会实时报警。
 - 使用次数是近似值。模型的意见可能会错，每次找到的也不完全一样，采用前请自己核对。
+
+## 致谢
+
+感谢 @zuoliangyu 细读源码并提出意见。0.4.1 支持 Windows、把 Codex 里点名调用的 Skill 算进使用次数、提醒低频的 Skill 也可能值得留，都来自这份反馈。
 
 ## 开发
 

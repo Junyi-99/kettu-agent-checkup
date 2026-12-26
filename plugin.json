@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "agent-checkup",
   "displayName": "Agent Checkup",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Save tokens and get more out of Claude Code and Codex. Finds skills and MCP servers you never use, contradictory instructions, broken hooks and prompts that cause rework. The quick checkup stays on this computer. A deep one, only when you start it, sends instruction files, tool descriptions and a few prompts, keys masked, to your own Claude Code and Codex.",
   "extensions": {
     "sh.kettu": {

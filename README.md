@@ -54,16 +54,20 @@ The checkup is careful with tokens too:
 
 ## Permissions
 
-- **Run programs** (`process.run`): reads config and session logs with `sh`, `find` and `grep`, and runs `claude` and `codex` for the deep checkup
+- **Run programs** (`process.run`): reads config and session logs with `sh`, `find` and `grep` (from Git Bash on Windows), and runs `claude` and `codex` for the deep checkup
 - **See what is in Kettu** (`workspace.read`): whether an account needs a sign-in
 - **See sessions** (`sessions.summary`): which sessions you started, not what was said in them
 - **Start sessions** (`sessions.start`): hands findings to an agent
 
 ## Limits
 
-- macOS and Linux only.
+- On Windows it needs [Git for Windows](https://git-scm.com/downloads/win), whose Git Bash it reads config and logs with. Config inside WSL is not checked.
 - It does not check config inside projects and does not watch in real time.
 - Usage counts are approximate. Models can be wrong and do not find the same things every time, so check before you act.
+
+## Thanks
+
+Thanks to @zuoliangyu for reading the source closely and telling us what was wrong. Windows support, counting skills that are called by name in Codex, and the reminder that a rarely used skill may be worth keeping, all in 0.4.1, came from that feedback.
 
 ## Develop
 
