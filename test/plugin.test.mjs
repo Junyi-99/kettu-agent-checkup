@@ -19,8 +19,8 @@ const tools = !windows && asWindows ? fs.mkdtempSync(path.join(os.tmpdir(), 'che
 if (tools) fs.writeFileSync(path.join(tools, 'cygpath'), '#!/bin/sh\nprintf "%s\\n" "$2"\n', { mode: 0o755 })
 
 /** What Kettu does with a program: looks for it, runs it, or says there is none. */
-function run(home, { command, args = [], shell, input = '', env = {} }) {
-  const options = { cwd: home, input, encoding: 'utf8', maxBuffer: 1e8 }
+function run(home, { command, args = [], shell, input = '', env = {} }, cwd = home) {
+  const options = { cwd, input, encoding: 'utf8', maxBuffer: 1e8 }
   if (!windows) {
     if (asWindows && command === '/bin/sh') throw new Error('There is no program /bin/sh: name one that a terminal finds, or give its path.')
     if (asWindows && shell) return { exitCode: 0, stdout: 'Windows_NT\r\n%CLAUDE_CODE_GIT_BASH_PATH%\r\nC:\\Program Files\r\nC:\\Local\r\nC:/Git/mingw64/libexec/git-core\r\n' }
@@ -36,11 +36,11 @@ function run(home, { command, args = [], shell, input = '', env = {} }) {
 }
 
 /** The plugin on a home folder of its own, with its shell scripts really run. */
-function on(home, more = {}) {
+function on(home, more = {}, cwd = home) {
   return loadPlugin(here, {
     locale: 'zh-CN',
     now: Date.now(),
-    processRun: (o) => run(home, o),
+    processRun: (o) => run(home, o, cwd),
     ...more,
   })
 }
@@ -439,4 +439,43 @@ test('understands paths of Windows', () => {
   assert.deepEqual(of('cmd /c npx'), [])
   assert.deepEqual(of('/opt/my\\ tool/run.sh'), ['/opt/my tool/run.sh'])
   assert.deepEqual(plain(refs(`${root}/a.md`, 'Run `D:\\tools\\go.py` or https://a.b/c.md', root)).map((r) => r.path), ['/d/tools/go.py'])
+})
+
+test('checks skills from the Kettu Marketplace, by the sessions in Kettu', async () => {
+  const { home, put, old } = makeHome()
+  const data = path.join(home, 'App Data/Kettu')
+  const day = 86400000
+  const skill = (name) => `---\nname: ${name}\ndescription: Use when asked\n---\nIf in doubt, use the search tool.\n`
+  const usage = {}
+  const install = (name, note = {}) => {
+    put(`App Data/Kettu/marketplace/skills/me-skills-${name}-0123456789ab/${name}/SKILL.md`, skill(name))
+    usage[`me/skills:${name}`] = { firstSeenAt: Date.now() - 40 * day, lastUsedAt: null, disabledAt: null, ...note }
+  }
+  install('dusty')
+  install('called')
+  install('read')
+  install('off', { disabledAt: 1 })
+  install('fresh', { firstSeenAt: Date.now() - day })
+  install('recent', { lastUsedAt: Date.now() - 3 * day })
+  install('both')
+  put('App Data/Kettu/marketplace/skills/me-skills-unknown-0123456789ab/unknown/SKILL.md', skill('unknown'))
+  put('App Data/Kettu/marketplace/kettu-skills/1/kettu-own/SKILL.md', skill('kettu-own'))
+  put('App Data/Kettu/marketplace/catalog/me/cached/SKILL.md', skill('cached'))
+  put('App Data/Kettu/state/skill-usage.json', { version: 1, usage })
+  put('.claude/skills/both/SKILL.md', skill('both').replace('If in doubt, use', 'Use'))
+  old('.claude/skills/both')
+  const begun = '{"entrypoint":"kettu"}\n'
+  for (let i = 0; i < 15; i++) put(`.claude/projects/p/${i}.jsonl`, begun + (i ? '' : '{"id":"toolu_1","name":"Skill","input":{"skill":"kettu:called"}}\n{"id":"toolu_2","name":"Skill","input":{"skill":"both"}}\n'))
+  for (let i = 0; i < 9; i++) put(`.claude/projects/p/c${i}.jsonl`, '{"entrypoint":"cli"}\n')
+  put('.claude/projects/p/0/subagents/agent-1.jsonl', begun)
+  for (let i = 0; i < 10; i++) put(`.codex/sessions/2026/12/01/r${i}.jsonl`, '{"type":"session_meta","payload":{"originator":"Kettu"}}\n' + (i ? '' : `${JSON.stringify({ type: 'function_call', arguments: JSON.stringify({ cmd: 'cat x/read/SKILL.md' }) })}\n`))
+  const cwd = path.join(data, 'marketplace/kettu-plugins/p1/data')
+  fs.mkdirSync(cwd, { recursive: true })
+  const plugin = on(home, {}, cwd)
+  for (const run of ['afresh', 'from what was kept']) {
+    await plugin.exports.checkup()
+    assert.deepEqual(titles(plugin).sort(), ['Skill「both」在 Kettu 里会载入两份', 'Skill「dusty」最近 30 天没用过'], run)
+    const units = plain(plugin.storage.get('report').units).filter((u) => u.home === 'Kettu')
+    assert.deepEqual(units.map((u) => [u.name, u.sessions, u.calls]).sort(), [['both', 25, 0], ['called', 25, 1], ['dusty', 25, 0], ['read', 25, 1], ['recent', 25, 0]], run)
+  }
 })

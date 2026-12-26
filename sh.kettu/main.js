@@ -73,6 +73,9 @@ function tokens(/** @type {string} */ s) {
 
 // One line per thing found, its parts separated by tabs.
 const DISCOVER = `
+# This runs in the plugin's folder in Kettu's data, and leaves it below.
+here=$PWD
+K=\${here%/marketplace/kettu-plugins/*}
 file() { [ -f "$1" ] && printf 'F\\t%s\\t%s\\n' "$H" "$1"; }
 skills() {
   for d in "$1"/*; do
@@ -99,6 +102,14 @@ done
 # Every Codex account reads this one.
 H="$HOME/.agents"
 [ -d "$H/skills" ] && printf 'H\\t%s\\tshared\\n' "$H" && skills "$H/skills"
+# What the user installed from Kettu's Marketplace, which is handed to every agent in Kettu. Kettu's own
+# skills lie beside it, and so do its links to both and a cache of all there is to install.
+H="$K/marketplace/skills"
+if [ "$K" != "$here" ] && [ -d "$H" ]; then
+  printf 'H\\t%s\\tkettu\\n' "$H"
+  file "$K/state/skill-usage.json"
+  for m in "$H"/*; do [ -d "$m" ] && skills "$m"; done
+fi
 exit 0`
 
 // One program for many files: on Windows, starting one takes long.
@@ -144,7 +155,7 @@ done`
 // Arguments: kind of agent, its folder, days, a short name for the folder. Prints the number of sessions, then each skill,
 // subagent and MCP tool that was called and how often. Resumed sessions copy old lines, so a call
 // with an id counts once. A skill the user names in Codex with $ comes as a message, and no call reads
-// its file. A name without an id is only a listing of what there is. Only names leave grep, never what was said.
+// its file. Sessions that began in Kettu are counted as well. A name without an id is only a listing of what there is. Only names leave grep, never what was said.
 //
 // Logs run to gigabytes and hardly any change between two checkups, so what each one holds is kept in the
 // plugin's own folder with the time of its log: names, ids of calls, and a checksum of each hook that failed.
@@ -165,24 +176,32 @@ export keep kind tmp home
 : > "$tmp/began"
 logs "$@" | tr '\\n' '\\0' | nice xargs -0 -n 8 -P 4 sh -c '
 t="$tmp/$$"
+n=$#
 for f in "$@"; do
   c="$keep\${f#"$home"}"
-  if [ ! -f "$c" ] || [ "$f" -nt "$c" ]; then
-    [ -d "\${c%/*}" ] || mkdir -p "\${c%/*}"
-    if [ "$kind" = claude ]; then
-      grep -hE "\\"name\\":\\"(Skill|mcp__)|\\"subagent_type\\":|<command-name>" "$f" | grep -oE "\\"id\\":\\"toolu_[A-Za-z0-9_]+\\",\\"name\\":\\"(Skill\\",\\"input\\":[{]\\"skill\\":\\"[^\\"]+|mcp__[^\\"]+)|\\"subagent_type\\":\\"[^\\"]+|<command-name>/?[^<]+" > "$t"
-      if grep -qE "\\"type\\":\\"hook_(non_blocking_error|cancelled)\\"" "$f"; then
-        grep -hE "\\"type\\":\\"hook_(non_blocking_error|cancelled)\\"" "$f" | grep -oE "\\"command\\":\\"([^\\"\\\\\\\\]|\\\\\\\\.)*\\"" | sort | uniq -c | while read -r n l; do printf "hook %s %s\\n" "$(printf %s "$l" | cksum | cut -d" " -f1)" "$n"; done >> "$t"
-      fi
-    else
-      grep -hE "\\"type\\":\\"(function_call|custom_tool_call|McpToolCall)\\"|\\"text\\":\\"<skill>" "$f" | grep -oE "[A-Za-z0-9_.-]+[/\\\\\\\\]+SKILL[.]md|\\"text\\":\\"<skill>[\\\\\\\\]n<name>[^<]+|\\"server\\":\\"[^\\"]+|\\"name\\":\\"mcp__[^\\"]+" > "$t"
-    fi
-    if [ -s "$t" ]; then mv -f "$t" "$c"; else : > "$c"; fi
-    printf "%s\\n" "$c" >> "$t.new"
+  if [ ! -f "$c" ] || [ "$f" -nt "$c" ]; then set -- "$@" "$f"
+  elif [ -s "$c" ]; then printf "%s\\n" "$c" >> "$tmp/list.$$"
   fi
-  [ -s "$c" ] && printf "%s\\n" "$c" >> "$tmp/list.$$"
 done
-[ -f "$t.new" ] && tr "\\n" "\\0" < "$t.new" | xargs -0 touch -r "$tmp/began"' sh 2>/dev/null
+shift $n
+[ $# -gt 0 ] || exit 0
+began="|$(grep -lF -e "\\"entrypoint\\":\\"kettu\\"" -e "\\"originator\\":\\"Kettu\\"" "$@" | tr "\\n" "|")"
+for f in "$@"; do
+  c="$keep\${f#"$home"}"
+  [ -d "\${c%/*}" ] || mkdir -p "\${c%/*}"
+  if [ "$kind" = claude ]; then
+    grep -hE "\\"name\\":\\"(Skill|mcp__)|\\"subagent_type\\":|<command-name>" "$f" | grep -oE "\\"id\\":\\"toolu_[A-Za-z0-9_]+\\",\\"name\\":\\"(Skill\\",\\"input\\":[{]\\"skill\\":\\"[^\\"]+|mcp__[^\\"]+)|\\"subagent_type\\":\\"[^\\"]+|<command-name>/?[^<]+" > "$t"
+    if grep -qE "\\"type\\":\\"hook_(non_blocking_error|cancelled)\\"" "$f"; then
+      grep -hE "\\"type\\":\\"hook_(non_blocking_error|cancelled)\\"" "$f" | grep -oE "\\"command\\":\\"([^\\"\\\\\\\\]|\\\\\\\\.)*\\"" | sort | uniq -c | while read -r n l; do printf "hook %s %s\\n" "$(printf %s "$l" | cksum | cut -d" " -f1)" "$n"; done >> "$t"
+    fi
+  else
+    grep -hE "\\"type\\":\\"(function_call|custom_tool_call|McpToolCall)\\"|\\"text\\":\\"<skill>" "$f" | grep -oE "[A-Za-z0-9_.-]+[/\\\\\\\\]+SKILL[.]md|\\"text\\":\\"<skill>[\\\\\\\\]n<name>[^<]+|\\"server\\":\\"[^\\"]+|\\"name\\":\\"mcp__[^\\"]+" > "$t"
+  fi
+  case $f in */subagents/*) ;; *) case $began in *"|$f|"*) echo "began in Kettu" >> "$t" ;; esac ;; esac
+  if [ -s "$t" ]; then mv -f "$t" "$c"; printf "%s\\n" "$c" >> "$tmp/list.$$"; else : > "$c"; fi
+  printf "%s\\n" "$c" >> "$t.new"
+done
+tr "\\n" "\\0" < "$t.new" | xargs -0 touch -r "$tmp/began"' sh 2>/dev/null
 cat "$tmp"/list.* 2>/dev/null | tr '\\n' '\\0' | xargs -0 cat /dev/null | awk '/^hook / { h[$2] += $3; next } !/^"id"/ || !seen[$0]++ { print } END { for (k in h) printf "hook %s %d\\n", k, h[k] }' | sed -E 's/^"id":"[^"]*",//' | sort | uniq -c
 exit 0`
 
@@ -759,6 +778,8 @@ function documents(/** @type {Awaited<ReturnType<typeof discover>>} */ { homes, 
     out.push({ home: f.home, path: f.path, size: f.size, type: n === 'MEMORY.md' ? 'index' : codex ? 'codex' : 'claude' })
   }
   for (const s of skills) {
+    // Kettu replaces what came from its Marketplace, so there is nothing to edit in it.
+    if (homes.find((h) => h.path === s.home)?.kind === 'kettu') continue
     out.push({ home: s.home, path: `${s.path}/SKILL.md`, size: s.size, type: 'skill', real: `${s.real}/SKILL.md` })
   }
   const order = ['claude', 'codex', 'skill', 'index']
@@ -772,8 +793,8 @@ async function discover() {
   const homes = []
   /** @type {{ home: string, path: string, size: number }[]} */
   const files = []
-  /** @type {{ home: string, path: string, size: number, young: boolean, real: string }[]} */
-  const skills = []
+  /** @type {{ home: string, path: string, size: number, young: boolean, real: string, last?: number }[]} */
+  let skills = []
   /** @type {{ home: string, path: string }[]} */
   const broken = []
   for (const line of (await sh(DISCOVER)).split('\n')) {
@@ -793,6 +814,27 @@ async function discover() {
   const young = new Set(await each(YOUNG, skills.map((x) => x.path)))
   for (const f of files) f.size = sizes.get(f.path) ?? 0
   for (const x of skills) Object.assign(x, { size: sizes.get(`${x.path}/SKILL.md`) ?? 0, young: young.has(x.path) })
+  const market = homes.find((h) => h.kind === 'kettu')?.path
+  if (market) {
+    // Kettu keeps note of when each was installed, last used and turned off.
+    const at = files.findIndex((f) => f.home === market)
+    const notes = at < 0 ? [] : files.splice(at, 1)
+    let usage = obj(null)
+    try {
+      usage = obj(obj(JSON.parse((await readAll(notes))[notes[0]?.path] ?? '')).usage)
+    } catch {
+      // Then none of them is judged.
+    }
+    /** @type {Map<string, any>} */
+    const known = new Map(Object.entries(usage).map(([id, note]) => [id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48), obj(note)]))
+    skills = skills.filter((x) => {
+      if (x.home !== market) return true
+      const note = known.get(base(dirOf(x.path)).replace(/-[0-9a-f]{12}(-[0-9a-f]{16})?$/, ''))
+      if (!note || note.disabledAt) return false
+      Object.assign(x, { young: Date.now() - note.firstSeenAt < 14 * DAY, last: note.lastUsedAt ?? undefined })
+      return true
+    })
+  }
   return { root, homes, files, skills, broken }
 }
 
@@ -804,7 +846,7 @@ async function prompts(/** @type {Awaited<ReturnType<typeof discover>>} */ { hom
   if (typed) return typed
   /** @type {Record<'claude'|'codex', Prompt[]>} */
   const out = { claude: [], codex: [] }
-  const logs = homes.filter((h) => h.kind !== 'shared')
+  const logs = homes.filter((h) => h.kind === 'claude' || h.kind === 'codex')
   // Agents, bots and routines open sessions in Kettu as well. Their logs look the same, so of
   // Kettu's only those count that began when the user began one with that agent.
   /** @type {{ agent: string, createdAt: number }[]} */
@@ -832,7 +874,7 @@ async function examine(/** @type {(step: Text) => void} */ step) {
   const items = {}
   let root = ''
   const short = (/** @type {string} */ p) => (root && p.startsWith(`${root}/`) ? `~${p.slice(root.length)}` : p)
-  const nameOf = (/** @type {string} */ h) => (h.includes('/.kettu/agents/') ? base(h).replace('~', ' · ') : short(h))
+  const nameOf = (/** @type {string} */ h) => (h.endsWith('/marketplace/skills') ? 'Kettu' : h.includes('/.kettu/agents/') ? base(h).replace('~', ' · ') : short(h))
   /** @type {(f: Omit<Finding, 'id'>, key: string) => void} */
   const add = (f, key) => {
     findings.push({ ...f, ...(f.quote ? { quote: f.quote.map(redact) } : {}), path: short(f.path), id: hash(`${f.section}|${f.path}|${key}`) })
@@ -968,11 +1010,12 @@ async function examine(/** @type {(step: Text) => void} */ step) {
 
     for (const s of skills.filter((x) => x.home === h.path)) {
       const text = texts[`${s.path}/SKILL.md`]
-      items[`${h.path}|skill|${base(s.path)}`] = { label: `Skill ${base(s.path)}`, mark: hash(text) }
+      // Kettu itself asks before it installs one, and updates them by itself.
+      if (h.kind !== 'kettu') items[`${h.path}|skill|${base(s.path)}`] = { label: `Skill ${base(s.path)}`, mark: hash(text) }
       if (s.young) continue
       const f = frontmatter(text)?.fields ?? {}
       const name = base(s.path)
-      used.push({ home: h.path, kind: 'skill', name, path: s.path, cost: tokens(`- ${name}: ${f.description ?? ''} ${f.when_to_use ?? ''}`), last: obj(lastUsed[name]).lastUsedAt, about: f.description })
+      used.push({ home: h.path, kind: 'skill', name, path: s.path, cost: tokens(`- ${name}: ${f.description ?? ''} ${f.when_to_use ?? ''}`), last: s.last ?? obj(lastUsed[name]).lastUsedAt, about: f.description })
     }
     for (const u of used) {
       if (u.home !== h.path || u.kind !== 'plugin') continue
@@ -993,6 +1036,17 @@ async function examine(/** @type {(step: Text) => void} */ step) {
       title: t(`Skill「${base(s.path)}」Codex 会读到两份`, `Codex reads skill “${base(s.path)}” twice`),
       detail: t(`${short(twin.path)} 里也有一份，内容${same ? '相同' : '不同'}。每次会话都占两份位置。留 ~/.agents/skills 里的那份就够，所有 Codex 账号都能用。`,
         `There is ${same ? 'the same' : 'a different'} one in ${short(twin.path)}, and both take up room in every session. Keep that one, which every Codex account can use.`) }, 'twin')
+  }
+  for (const s of skills) {
+    if (homes.find((h) => h.path === s.home)?.kind !== 'kettu') continue
+    const others = skills.filter((x) => x.home !== s.home && base(x.path) === base(s.path))
+    if (!others.length) continue
+    twins.add(s.path)
+    const where = others.slice(0, 3).map((x) => short(x.path))
+    add({ section: 'unused', kind: 'suggestion', home: nameOf(s.home), path: s.path, unit: hash(`${s.home}|skill|${base(s.path)}`),
+      title: t(`Skill「${base(s.path)}」在 Kettu 里会载入两份`, `Kettu loads skill “${base(s.path)}” twice`),
+      detail: t(`从 Kettu 市场装了一份，${where.join('、')} 里也有。Kettu 开的会话两份都载入。只在 Kettu 里用，就删掉文件夹里的；终端里也用，就在 Kettu 里关掉市场那份。`,
+        `One came from the Kettu Marketplace, another is in ${where.join(', ')}, and sessions in Kettu load both. If you use it only in Kettu, remove the one in the folder; if in a terminal too, turn off the other in Kettu.`) }, 'twin')
   }
 
   step(t('检查失效配置', 'Looking for dead config'))
@@ -1071,6 +1125,8 @@ async function examine(/** @type {(step: Text) => void} */ step) {
   const callsOf = {}
   /** @type {Record<string, number>} */
   const sessionsOf = {}
+  /** Those that began in Kettu. @type {Record<string, number>} */
+  const kettuOf = {}
   for (const [i, h] of homes.entries()) {
     step(t(`翻最近 ${DAYS} 天的会话记录（${i + 1}/${homes.length}）`, `Going through ${DAYS} days of sessions (${i + 1}/${homes.length})`))
     /** @type {Map<string, number>} */
@@ -1086,6 +1142,15 @@ async function examine(/** @type {(step: Text) => void} */ step) {
         count += sessionsOf[other.path] ?? 0
         for (const [c, n] of callsOf[other.path] ?? []) calls.set(c, (calls.get(c) ?? 0) + n)
       }
+    } else if (h.kind === 'kettu') {
+      // Only sessions in Kettu have these. Claude Code calls them by the name of the plugin they come in.
+      for (const other of homes) {
+        count += kettuOf[other.path] ?? 0
+        for (const [c, n] of callsOf[other.path] ?? []) {
+          const key = c.startsWith('skill:kettu:') ? c.replace('kettu:', '') : other.kind === 'codex' ? c : ''
+          if (key) calls.set(key, (calls.get(key) ?? 0) + n)
+        }
+      }
     } else {
       lines = (await sh(USAGE, [h.kind, h.path, String(DAYS), hash(h.path)], 300000)).split('\n').filter(Boolean)
       count = Number(lines[0]?.split('\t')[1]) || 0
@@ -1099,6 +1164,10 @@ async function examine(/** @type {(step: Text) => void} */ step) {
       const m = raw.match(/^\s*(\d+) (.*)$/)
       if (!m) continue
       const l = m[2]
+      if (l === 'began in Kettu') {
+        kettuOf[h.path] = Number(m[1])
+        continue
+      }
       const failed = l.match(/^hook (\d+) (\d+)$/)
       if (failed) {
         failures.set(failed[1], Number(failed[2]))
@@ -1138,7 +1207,7 @@ async function examine(/** @type {(step: Text) => void} */ step) {
       if (n && u.cost && u.cost > COSTLY && n * 50 < count) {
         add({ section: 'unused', kind: 'suggestion', home: nameOf(h.path), path: u.path, unit,
           title: t(`「${u.name}」占得多，用得少`, `“${u.name}” costs much and is used little`),
-          detail: t(`${count} 次会话里只用了 ${n} 次，每次会话占约 ${u.cost} token。把 description 写短，或者卸掉。`, `Used ${n} times in ${count} sessions, at about ${u.cost} tokens each. Shorten its description or remove it.`) }, `costly|${u.kind}|${u.name}`)
+          detail: t(`${count} 次会话里只用了 ${n} 次，每次会话占约 ${u.cost} token。${h.kind === 'kettu' ? '不常用就在 Kettu 里关掉。' : '把 description 写短，或者卸掉。'}`, `Used ${n} times in ${count} sessions, at about ${u.cost} tokens each. ${h.kind === 'kettu' ? 'If you rarely need it, turn it off in Kettu.' : 'Shorten its description or remove it.'}`) }, `costly|${u.kind}|${u.name}`)
       }
       // A second copy is to go anyway.
       if (twins.has(u.path)) continue
@@ -1148,8 +1217,8 @@ async function examine(/** @type {(step: Text) => void} */ step) {
       add({ section: 'unused', kind: 'suggestion', home: nameOf(h.path), path: u.path, unit,
         title: t(`${what.zh}「${u.name}」最近 ${DAYS} 天没用过`, `${what.en} “${u.name}” was not used in ${DAYS} days`),
         detail: t(
-          `${h.kind === 'shared' ? '所有 Codex 账号' : '这个账号'}最近有 ${count} 次会话，一次都没调用它。${days ? `上次用是 ${days} 天前。` : ''}${u.cost ? `它每次会话占约 ${u.cost} token。` : ''}${u.kind === 'skill' ? '排障、安全检查这类本来就难得用到的可以留着，其他' : ''}不需要就卸掉。`,
-          `${h.kind === 'shared' ? 'All Codex accounts' : 'This account'} had ${count} sessions and none called it. ${days ? `Last used ${days} days ago. ` : ''}${u.cost ? `It takes about ${u.cost} tokens of every session. ` : ''}${u.kind === 'skill' ? 'One for rare cases, such as debugging or safety checks, may be worth keeping. ' : ''}Remove it if you do not need it.`) }, `${u.kind}|${u.name}`)
+          `${h.kind === 'kettu' ? '在 Kettu 里' : h.kind === 'shared' ? '所有 Codex 账号' : '这个账号'}最近有 ${count} 次会话，一次都没调用它。${days ? `上次用是 ${days} 天前。` : ''}${u.cost ? `它每次会话占约 ${u.cost} token。` : ''}${u.kind === 'skill' ? '排障、安全检查这类本来就难得用到的可以留着，其他' : ''}不需要就${h.kind === 'kettu' ? '在 Kettu 里关掉或' : ''}卸掉。`,
+          `${h.kind === 'kettu' ? 'Kettu' : h.kind === 'shared' ? 'All Codex accounts' : 'This account'} had ${count} sessions and none called it. ${days ? `Last used ${days} days ago. ` : ''}${u.cost ? `It takes about ${u.cost} tokens of every session. ` : ''}${u.kind === 'skill' ? 'One for rare cases, such as debugging or safety checks, may be worth keeping. ' : ''}${h.kind === 'kettu' ? 'Turn it off or remove it in Kettu' : 'Remove it'} if you do not need it.`) }, `${u.kind}|${u.name}`)
     }
   }
 
@@ -1461,7 +1530,7 @@ async function plan(locale, level, all) {
   // A character takes 4 bytes at most, so a file past that is too long without a look inside.
   const texts = await readAll([...docs.filter((d) => d.size <= PER_FILE * 4), ...found.files.filter((f) => f.path.endsWith('/config.toml'))])
   const short = (/** @type {string} */ p) => (p.startsWith(`${found.root}/`) ? `~${p.slice(found.root.length)}` : p)
-  const nameOf = (/** @type {string} */ h) => (h.includes('/.kettu/agents/') ? base(h).replace('~', ' · ') : short(h))
+  const nameOf = (/** @type {string} */ h) => (h.endsWith('/marketplace/skills') ? 'Kettu' : h.includes('/.kettu/agents/') ? base(h).replace('~', ' · ') : short(h))
   const kindOf = (/** @type {string} */ home) => (found.homes.find((h) => h.path === home)?.kind === 'claude' ? 'claude' : 'codex')
   const language = String(locale).startsWith('zh') ? 'Simplified Chinese' : 'English'
 

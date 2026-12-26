@@ -23,7 +23,7 @@ Runs on your computer. The first run reads 30 days of session logs, about a minu
 - **Less rework:** the same instruction typed again and again, tasks of a few vague words, repeated corrections in one session
 - **No surprises:** hooks, MCP servers, plugins and skills that changed without you knowing
 
-It covers `~/.claude`, `~/.codex`, `~/.agents/skills` and the Claude Code and Codex accounts you added in Kettu.
+It covers `~/.claude`, `~/.codex`, `~/.agents/skills`, the Claude Code and Codex accounts you added in Kettu, and skills installed from the Kettu Marketplace.
 
 ## Deep checkup: Claude and Codex take a look
 
@@ -63,11 +63,12 @@ The checkup is careful with tokens too:
 
 - On Windows it needs [Git for Windows](https://git-scm.com/downloads/win), whose Git Bash it reads config and logs with. Config inside WSL is not checked.
 - It does not check config inside projects and does not watch in real time.
+- Of skills installed from the Kettu Marketplace it checks use, cost and copies, not how they are written. Kettu’s own skills and the cache of the Marketplace are left out.
 - Usage counts are approximate. Models can be wrong and do not find the same things every time, so check before you act.
 
 ## Thanks
 
-Thanks to @zuoliangyu for reading the source closely and telling us what was wrong. Windows support, counting skills that are called by name in Codex, and the reminder that a rarely used skill may be worth keeping, all in 0.4.1, came from that feedback.
+Thanks to @zuoliangyu for reading the source closely and telling us, more than once, what was missing. These parts of 0.5.0 came from that feedback: Windows support, checking skills installed from the Kettu Marketplace, counting skills that are called by name in Codex, and the reminder that a rarely used skill may be worth keeping.
 
 ## Develop
 

@@ -23,7 +23,7 @@ Agent 体检把这些逐条找出来，告诉你在哪个文件、为什么、�
 - **少返工：** 重复打的同一句要求，只有一句短话的任务，一个会话里反复纠正
 - **更放心：** hook、MCP、插件和 Skill 有没有被悄悄改过
 
-`~/.claude`、`~/.codex`、`~/.agents/skills` 和 Kettu 里添加的 Claude Code、Codex 账号都会查。
+`~/.claude`、`~/.codex`、`~/.agents/skills`、Kettu 里添加的 Claude Code 和 Codex 账号，以及从 Kettu 市场安装的 Skill 都会查。
 
 ## 深度体检：让 Claude 和 Codex 帮你看
 
@@ -63,11 +63,12 @@ Agent 体检把这些逐条找出来，告诉你在哪个文件、为什么、�
 
 - Windows 上需要先装 [Git for Windows](https://git-scm.com/downloads/win)，插件用它自带的 Git Bash 读配置和会话记录。不查 WSL 里的配置。
 - 不查项目目录里的配置，也不会实时报警。
+- 从 Kettu 市场安装的 Skill 只看有没有用、占多少 token、是否重复，不审查写法。Kettu 自带的 Skill 和市场缓存不查。
 - 使用次数是近似值。模型的意见可能会错，每次找到的也不完全一样，采用前请自己核对。
 
 ## 致谢
 
-感谢 @zuoliangyu 细读源码并提出意见。0.4.1 支持 Windows、把 Codex 里点名调用的 Skill 算进使用次数、提醒低频的 Skill 也可能值得留，都来自这份反馈。
+感谢 @zuoliangyu 细读源码并多次提出意见。0.5.0 的这些改进都来自这些反馈：支持 Windows，检查从 Kettu 市场安装的 Skill，把 Codex 里点名调用的 Skill 算进使用次数，提醒低频的 Skill 也可能值得留。
 
 ## 开发
 
